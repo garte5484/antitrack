@@ -57,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -77,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -104,9 +106,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.io.File
+import android.content.ClipboardManager
+import android.content.ClipData
 
 /** Какая вкладка компаний открыта в диалоге приложения. */
 private enum class CompanyTab { TRACKERS, ADS }
+
+/** Строка статистики: бренд, суммарное число блокировок и пример домена. */
+private data class CompanyStatRow(
+    val name: String,
+    val count: Long,
+    val host: String,
+    /** Сколько блокировок этой пары определено неточно (DNS-режим). */
+    val inexact: Long
+)
 
 /** Фильтр логов по результату DNS-запроса. */
 private enum class LogFilter { ALL, BLOCKED, ALLOWED }
@@ -426,6 +439,7 @@ fun AntiTrackScreen(
     var usageAccess by remember { mutableStateOf(hasUsageAccess(context)) }
     val stats by BlockStats.state
     var statsPeriod by rememberSaveable { mutableStateOf(BlockStats.Period.ALL) }
+    var showResetConfirm by remember { mutableStateOf(false) }
     val periodStats = remember(stats, statsPeriod) { BlockStats.statsFor(statsPeriod) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -647,7 +661,7 @@ fun AntiTrackScreen(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = { BlockStats.clear() }) {
+                TextButton(onClick = { showResetConfirm = true }) {
                     Text(stringResource(R.string.stats_reset))
                 }
             }
@@ -754,6 +768,40 @@ fun AntiTrackScreen(
         }
     }
 
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text(stringResource(R.string.stats_reset_confirm_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.stats_reset_confirm_message,
+                        stringResource(
+                            when (statsPeriod) {
+                                BlockStats.Period.TODAY -> R.string.stats_period_today
+                                BlockStats.Period.WEEK -> R.string.stats_period_week
+                                BlockStats.Period.ALL -> R.string.stats_period_all
+                            }
+                        )
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    BlockStats.clear(statsPeriod)
+                    showResetConfirm = false
+                }) {
+                    Text(stringResource(R.string.stats_reset))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text(stringResource(R.string.dialog_cancel))
+                }
+            }
+        )
+    }
+
     val dialogApp = selectedApp
     if (dialogApp != null) {
         // В статистике лежит полный домен, но строка одна на бренд: хосты
@@ -766,19 +814,20 @@ fun AntiTrackScreen(
         fun companyRows(
             hosts: Map<String, BlockStats.HostCounts>,
             trackersTab: Boolean
-        ): List<Triple<String, Long, String>> =
+        ): List<CompanyStatRow> =
             hosts.entries
                 .filter { if (trackersTab) it.value.trackers > 0 else it.value.ads > 0 }
                 .groupBy { BrandNames.displayName(it.key) }
                 .map { (name, group) ->
-                    Triple(
-                        name,
-                        if (trackersTab) group.sumOf { it.value.trackers }
+                    CompanyStatRow(
+                        name = name,
+                        count = if (trackersTab) group.sumOf { it.value.trackers }
                         else group.sumOf { it.value.ads },
-                        group.first().key
+                        host = group.first().key,
+                        inexact = group.sumOf { it.value.inexact }
                     )
                 }
-                .sortedByDescending { it.second }
+                .sortedByDescending { it.count }
 
         val trackerRows = remember(periodStats, dialogApp) {
             companyRows(periodStats[dialogApp].orEmpty(), trackersTab = true)
@@ -801,7 +850,7 @@ fun AntiTrackScreen(
         // Проценты считаем внутри текущей вкладки: сравнивать трекеры с
         // рекламой некорректно, иначе все трекеры казались бы «малыми» на
         // фоне приложения с интенсивной рекламой.
-        val rowsTotal = rows.sumOf { it.second }
+        val rowsTotal = rows.sumOf { it.count }
 
         fun isMetaBrand(name: String): Boolean {
             val lower = name.lowercase()
@@ -814,10 +863,13 @@ fun AntiTrackScreen(
 
         /**
          * Строка требует звёздочки «возможно ошибочное определение», только
-         * если пара «приложение ↔ трекер» не подтверждена встроенной базой.
+         * если пара «приложение ↔ трекер» не подтверждена встроенной базой
+         * и среди её блокировок были неточные (DNS-режим). В полном туннеле
+         * владелец соединения известен по UID, поэтому звёздочка не нужна.
          */
-        fun isUnconfirmed(name: String, count: Long, host: String): Boolean =
-            dialogApp != BlockStats.OTHER &&
+        fun isUnconfirmed(name: String, count: Long, host: String, inexact: Long): Boolean =
+            inexact > 0L &&
+                dialogApp != BlockStats.OTHER &&
                 !isMetaBrand(name) &&
                 isLowConfidence(count) &&
                 !AppTrackerMap.isKnownInApp(dialogApp, host)
@@ -889,7 +941,7 @@ fun AntiTrackScreen(
                             .fillMaxWidth()
                             .heightIn(max = 420.dp)
                     ) {
-                        items(rows, key = { it.first }) { (name, count, host) ->
+                        items(rows, key = { it.host }) { (name, count, host, inexact) ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -902,7 +954,7 @@ fun AntiTrackScreen(
                                     Text(
                                         text = when {
                                             isMetaBrand(name) -> "$name**"
-                                            isUnconfirmed(name, count, host) -> "$name*"
+                                            isUnconfirmed(name, count, host, inexact) -> "$name*"
                                             else -> name
                                         },
                                         style = MaterialTheme.typography.bodyMedium
@@ -929,19 +981,8 @@ fun AntiTrackScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                if (dialogApp == BlockStats.OTHER && rows.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.stats_other_note),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        textAlign = TextAlign.Center
-                    )
-                }
                 if (dialogApp != BlockStats.OTHER &&
-                    rows.any { isUnconfirmed(it.first, it.second, it.third) }
+                    rows.any { isUnconfirmed(it.name, it.count, it.host, it.inexact) }
                 ) {
                     Text(
                         text = stringResource(R.string.stats_possible_misattribution),
@@ -953,7 +994,7 @@ fun AntiTrackScreen(
                         textAlign = TextAlign.Center
                     )
                 }
-                if (rows.any { isMetaBrand(it.first) }) {
+                if (rows.any { isMetaBrand(it.name) }) {
                     Text(
                         text = stringResource(R.string.stats_meta_affiliation_note),
                         style = MaterialTheme.typography.bodyMedium,
@@ -1266,7 +1307,20 @@ private fun LogsScreen(modifier: Modifier = Modifier) {
                             text = entry.host,
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = if (showFullHost) Int.MAX_VALUE else 1,
-                            overflow = if (showFullHost) TextOverflow.Visible else TextOverflow.Ellipsis
+                            overflow = if (showFullHost) TextOverflow.Visible else TextOverflow.Ellipsis,
+                            modifier = Modifier.pointerInput(entry.id) {
+                                detectTapGestures(
+                                    onTap = { showFullHost = !showFullHost },
+                                    onLongPress = {
+                                        val clipboard = context.getSystemService(
+                                            Context.CLIPBOARD_SERVICE
+                                        ) as ClipboardManager
+                                        clipboard.setPrimaryClip(
+                                            ClipData.newPlainText(entry.host, entry.host)
+                                        )
+                                    }
+                                )
+                            }
                         )
                         TextButton(onClick = { showFullHost = !showFullHost }) {
                             Text(
@@ -1563,6 +1617,8 @@ private fun SettingsScreen(
                 if (blockMode != AppSettings.MODE_TUNNEL) {
                     blockMode = AppSettings.MODE_TUNNEL
                     AppSettings.setBlockMode(AppSettings.MODE_TUNNEL)
+                    // Полный туннель разбирает DNS только в открытом виде.
+                    dnsEncrypt = false
                     onBlockModeChange()
                 }
             }
@@ -1605,14 +1661,6 @@ private fun SettingsScreen(
 
         Spacer(Modifier.height(20.dp))
         SectionTitle(stringResource(R.string.settings_section_dns))
-        if (blockMode == AppSettings.MODE_TUNNEL) {
-            Text(
-                text = stringResource(R.string.settings_tunnel_dns_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
-            Spacer(Modifier.height(4.dp))
-        }
         Text(
             text = stringResource(R.string.settings_dns_hint),
             style = MaterialTheme.typography.bodySmall,
@@ -1660,15 +1708,27 @@ private fun SettingsScreen(
             SettingsSwitch(
                 text = stringResource(R.string.settings_dns_encrypt),
                 checked = dnsEncrypt,
+                enabled = blockMode != AppSettings.MODE_TUNNEL,
                 onCheckedChange = {
                     dnsEncrypt = it
                     AppSettings.setDnsEncryptionEnabled(it)
                 }
             )
             Text(
-                text = stringResource(R.string.settings_dns_encrypt_hint),
+                text = stringResource(
+                    if (blockMode == AppSettings.MODE_TUNNEL) R.string.settings_tunnel_dns_note
+                    else R.string.settings_dns_encrypt_hint
+                ),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (blockMode == AppSettings.MODE_TUNNEL) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (blockMode == AppSettings.MODE_TUNNEL) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.settings_tunnel_dns_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
             )
         }
         Spacer(Modifier.height(8.dp))

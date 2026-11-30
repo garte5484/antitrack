@@ -57,6 +57,20 @@ class BlocklistRepositoryTest {
     }
 
     @Test
+    fun parseIgnoresAdBlockCommentLines() {
+        val parsed = BlocklistRepository.parse(
+            """
+            ! modified easylist easyprivacy general list
+            ! easylist easyprivacy trackingservers general
+            [Adblock Plus 2.0]
+            tracker.example.com
+            """.trimIndent()
+        )
+
+        assertEquals(setOf("tracker.example.com"), parsed)
+    }
+
+    @Test
     fun parseIgnoresInlineCommentsAndDuplicates() {
         val parsed = BlocklistRepository.parse(
             """

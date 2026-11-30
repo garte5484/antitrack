@@ -27,7 +27,7 @@ import java.util.Locale
  *
  * Данные персистентные (SharedPreferences, JSON) и переживают перезапуски.
  * Состояние выставляется как Compose State, чтобы UI обновлялся сразу после
- * каждой блокировки. Формат старой версии (домен → одно число, тракер) при
+ * каждой блокировки. Формат старой версии (домен → одно число, трекер) при
  * загрузке распознаётся и считается записями о трекерах.
  */
 object BlockStats {
@@ -42,7 +42,7 @@ object BlockStats {
     enum class Period { TODAY, WEEK, ALL }
 
     /** Счётчики по одному домену: отдельно трекеры и реклама. */
-    data class HostCounts(val trackers: Long = 0, val ads: Long = 0) {
+    data class HostCounts(val trackers: Long = 0, val ads: Long = 0, val inexact: Long = 0) {
         val total: Long get() = trackers + ads
     }
 
@@ -98,15 +98,15 @@ object BlockStats {
         }
     }
 
-    fun record(packageName: String, host: String, kind: Kind) {
+    fun record(packageName: String, host: String, kind: Kind, exact: Boolean = false) {
         val domain = host.lowercase().trim().trimEnd('.')
         if (domain.isEmpty()) return
         synchronized(lock) {
-            addCount(data.getOrPut(packageName) { LinkedHashMap() }, domain, kind)
+            addCount(data.getOrPut(packageName) { LinkedHashMap() }, domain, kind, exact)
 
             val today = dayFormat.format(Date())
             val byApp = daily.getOrPut(today) { LinkedHashMap() }
-            addCount(byApp.getOrPut(packageName) { LinkedHashMap() }, domain, kind)
+            addCount(byApp.getOrPut(packageName) { LinkedHashMap() }, domain, kind, exact)
 
             pruneDailyLocked()
             publish()
@@ -135,7 +135,8 @@ object BlockStats {
                         } else {
                             HostCounts(
                                 prev.trackers + counts.trackers,
-                                prev.ads + counts.ads
+                                prev.ads + counts.ads,
+                                prev.inexact + counts.inexact
                             )
                         }
                     }
@@ -147,13 +148,45 @@ object BlockStats {
         }
     }
 
-    fun clear() {
+    /**
+     * Сбрасывает статистику только за [period].
+     *
+     * Для [Period.TODAY] и [Period.WEEK] удаляются соответствующие дневные
+     * корзины, а их счётчики вычитаются из агрегата за всё время, иначе
+     * «Всё время» продолжало бы показывать уже стёртые блокировки.
+     * Для [Period.ALL] стирается всё, включая настройки на диске.
+     */
+    fun clear(period: Period = Period.ALL) {
         persistHandler.removeCallbacks(persistRunnable)
         synchronized(lock) {
-            data.clear()
-            daily.clear()
-            dailyPersistedAt = 0L
-            prefs?.edit()?.remove(KEY_JSON)?.remove(KEY_DAILY)?.apply()
+            if (period == Period.ALL) {
+                data.clear()
+                daily.clear()
+                dailyPersistedAt = 0L
+                prefs?.edit()?.remove(KEY_JSON)?.remove(KEY_DAILY)?.apply()
+            } else {
+                val keys = periodKeysLocked(period)
+                keys.forEach { date ->
+                    val apps = daily.remove(date) ?: return@forEach
+                    apps.forEach appsLoop@{ (pkg, hosts) ->
+                        val allHosts = data[pkg] ?: return@appsLoop
+                        hosts.forEach hostLoop@{ (host, counts) ->
+                            val prev = allHosts[host] ?: return@hostLoop
+                            val trackers = (prev.trackers - counts.trackers).coerceAtLeast(0L)
+                            val ads = (prev.ads - counts.ads).coerceAtLeast(0L)
+                            val inexact = (prev.inexact - counts.inexact).coerceAtLeast(0L)
+                            if (trackers == 0L && ads == 0L) {
+                                allHosts.remove(host)
+                            } else {
+                                allHosts[host] = HostCounts(trackers, ads, inexact)
+                            }
+                        }
+                        if (allHosts.isEmpty()) data.remove(pkg)
+                    }
+                }
+                // Дневная разбивка изменилась не по таймеру — пишем сразу.
+                persist(forceDaily = true)
+            }
             publish()
         }
     }
@@ -181,12 +214,14 @@ object BlockStats {
     private fun addCount(
         hosts: MutableMap<String, HostCounts>,
         domain: String,
-        kind: Kind
+        kind: Kind,
+        exact: Boolean
     ) {
         val prev = hosts[domain] ?: HostCounts()
+        val inexact = prev.inexact + if (exact) 0 else 1
         hosts[domain] = when (kind) {
-            Kind.TRACKER -> HostCounts(prev.trackers + 1, prev.ads)
-            Kind.ADS -> HostCounts(prev.trackers, prev.ads + 1)
+            Kind.TRACKER -> HostCounts(prev.trackers + 1, prev.ads, inexact)
+            Kind.ADS -> HostCounts(prev.trackers, prev.ads + 1, inexact)
         }
     }
 
@@ -227,13 +262,20 @@ object BlockStats {
                     hostsObject.keys().forEach { host ->
                         val value = hostsObject.get(host)
                         map[host] = if (value is JSONObject) {
+                            val trackers = value.optLong("t", 0)
+                            val ads = value.optLong("a", 0)
                             HostCounts(
-                                trackers = value.optLong("t", 0),
-                                ads = value.optLong("a", 0)
+                                trackers = trackers,
+                                ads = ads,
+                                // до появления счётчика все записи были из DNS-режима
+                                inexact = if (value.has("x")) value.optLong("x", 0)
+                                else trackers + ads
                             )
                         } else {
-                            // старая запись «домен → одно число» — считаем трекерами
-                            HostCounts(trackers = value.toString().toLongOrNull() ?: 0L)
+                            // старая запись «домен → одно число» — считаем трекерами;
+                            // она из DNS-режима, поэтому атрибуция неточная
+                            val count = value.toString().toLongOrNull() ?: 0L
+                            HostCounts(trackers = count, inexact = count)
                         }
                     }
                     data[pkg] = map
@@ -257,9 +299,13 @@ object BlockStats {
                         hostsObject.keys().forEach { host ->
                             val value = hostsObject.get(host)
                             if (value is JSONObject) {
+                                val trackers = value.optLong("t", 0)
+                                val ads = value.optLong("a", 0)
                                 hosts[host] = HostCounts(
-                                    trackers = value.optLong("t", 0),
-                                    ads = value.optLong("a", 0)
+                                    trackers = trackers,
+                                    ads = ads,
+                                    inexact = if (value.has("x")) value.optLong("x", 0)
+                                    else trackers + ads
                                 )
                             }
                         }
@@ -320,6 +366,7 @@ object BlockStats {
     private fun countsToJson(counts: HostCounts): JSONObject = JSONObject().apply {
         put("t", counts.trackers)
         put("a", counts.ads)
+        put("x", counts.inexact)
     }
 
     private fun publish() {

@@ -87,7 +87,7 @@ void parse_dns_response(const struct arguments *args, const struct ng_session *s
     struct dns_header *dns = (struct dns_header *) data;
     int qcount = ntohs(dns->q_count);
     int acount = ntohs(dns->ans_count);
-    if (dns->qr == 1 && dns->opcode == 0 && qcount > 0 && acount > 0) {
+    if (dns->qr == 1 && dns->opcode == 0 && qcount > 0) {
         log_android(ANDROID_LOG_DEBUG, "DNS response qcount %d acount %d", qcount, acount);
         if (qcount > 1)
             log_android(ANDROID_LOG_WARN, "DNS response qcount %d acount %d", qcount, acount);

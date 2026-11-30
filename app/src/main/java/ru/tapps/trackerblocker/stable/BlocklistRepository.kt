@@ -215,7 +215,7 @@ object BlocklistRepository {
         sourceName = "трекеры",
         url = "https://raw.githubusercontent.com/garte5484/alltrackerlist/refs/heads/main/simple/lite",
         prefName = "blocklist_cache",
-        cacheVersion = 3,
+        cacheVersion = 4,
         cacheFileName = "antitrack_blocklist.txt"
     ) { TrackerBlocklist.updateCustom(it) }
 
@@ -356,6 +356,10 @@ object BlocklistRepository {
         for (rawLine in text.lineSequence()) {
             var line = rawLine.trim()
             if (line.isEmpty()) continue
+            // AdBlock-комментарии начинаются с «!», заголовок списка — с «[».
+            // Без этой проверки слова из комментария («list», «general»)
+            // попадали в ключевые слова и блокировали лишние домены.
+            if (line.startsWith("!") || line.startsWith("[")) continue
             line = line.substringBefore('#').trim() // комментарии
             if (line.isEmpty()) continue
             line = line.removePrefix("||").removeSuffix("^").trim() // AdBlock-синтаксис

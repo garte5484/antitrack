@@ -62,7 +62,12 @@ object AppSettings {
         prefs?.getString(KEY_BLOCK_MODE, MODE_DNS) ?: MODE_DNS
 
     fun setBlockMode(mode: String) {
-        prefs?.edit()?.putString(KEY_BLOCK_MODE, mode)?.apply()
+        val editor = prefs?.edit()?.putString(KEY_BLOCK_MODE, mode) ?: return
+        // В полном туннеле DNS пересылается без DoT: иначе ответы нельзя
+        // разобрать и сопоставить имена с IP. Шифрование выключаем вместе
+        // с режимом, чтобы настройка не осталась включённой «в никуда».
+        if (mode == MODE_TUNNEL) editor.putBoolean(KEY_DNS_ENCRYPT, false)
+        editor.apply()
     }
 
     /**
@@ -147,9 +152,15 @@ object AppSettings {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
-    /** DNS over TLS включён (если провайдер его поддерживает). */
+    /**
+     * DNS over TLS включён (если провайдер его поддерживает).
+     *
+     * В полном туннеле DoT всегда выключен: DNS там идёт по обычному UDP,
+     * иначе разобрать ответы и заблокировать трекеры невозможно.
+     */
     fun dnsEncryptionEnabled(): Boolean =
-        prefs?.getBoolean(KEY_DNS_ENCRYPT, true) ?: true
+        blockMode() != MODE_TUNNEL &&
+            (prefs?.getBoolean(KEY_DNS_ENCRYPT, true) ?: true)
 
     fun setDnsEncryptionEnabled(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_DNS_ENCRYPT, enabled)?.apply()

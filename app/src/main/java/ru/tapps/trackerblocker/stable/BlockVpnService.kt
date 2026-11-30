@@ -1,11 +1,14 @@
 package ru.tapps.trackerblocker.stable
 
+import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -238,6 +241,20 @@ class BlockVpnService : VpnService() {
     /** Количество активных «банов» (быстрый путь: 0 = не вычисляем атрибуцию). */
     private var activeThrottles = 0
 
+    // — приложение на переднем плане: его троттлинг не касается —
+
+    /** Пакет последнего возобновлённого Activity; null — переднего плана нет. */
+    private var foregroundPackage: String? = null
+    /** Класс этого Activity — чтобы не сбрасывать пакет паузой соседнего экрана. */
+    private var foregroundActivity: String? = null
+    /** Время последней проверки UsageStats (см. [FOREGROUND_CACHE_MS]). */
+    private var foregroundCheckedAt = 0L
+    /** До какого момента события UsageStats уже прочитаны. */
+    private var foregroundCursorMs = 0L
+    private val foregroundLock = Any()
+    /** Предупреждение «троттлинг выключен без UsageStats» уже написано в logcat. */
+    private var warnedNoUsageAccess = false
+
     private val lifecycleLock = Any()
 
     /** Сервис запущен после перезагрузки — результат пишем в диагностику. */
@@ -467,6 +484,11 @@ class BlockVpnService : VpnService() {
         private const val THROTTLE_HIT_LIMIT = 2
         /** На сколько полностью отключаем DNS (интернет) нарушителю. */
         private const val THROTTLE_DURATION_MS = 3_000L
+
+        /** Сколько живёт кэш «приложение на переднем плане». */
+        private const val FOREGROUND_CACHE_MS = 1_000L
+        /** Глубина первого чтения событий UsageStats после запуска сервиса. */
+        private const val FOREGROUND_INITIAL_LOOKBACK_MS = 24 * 60 * 60 * 1000L
 
         private val uidPackages = ConcurrentHashMap<Int, String>()
         private val uidCacheSync = Any()
@@ -947,16 +969,42 @@ class BlockVpnService : VpnService() {
      */
     @Keep
     fun isDnsBlocked(name: String?, uid: Int, qname: String?): Boolean {
-        if (name.isNullOrBlank() || AppSettings.isPaused()) return false
+        if (name.isNullOrBlank()) return false
         val host = name.lowercase().trim().trimEnd('.')
         if (host.isEmpty()) return false
 
         val requested = qname?.lowercase()?.trim()?.trimEnd('.')
+        val app = if (uid >= 10_000) packageNameForUid(uid) else null
+        val blocked = decideDnsBlock(host, requested, uid, app)
+
+        // Разрешённые ответы тоже пишем в лог: иначе в полном туннеле в логе
+        // видны только блокировки и кажется, что блокируется всё подряд.
+        // Для CNAME native повторно проверяет владельцев ответа, поэтому
+        // логируем только исходный вопрос, иначе на один запрос появлялось
+        // бы несколько строк.
+        if (!blocked && RequestLog.isEnabled && (requested == null || requested == host)) {
+            RequestLog.record(
+                app ?: BlockStats.OTHER,
+                host,
+                RequestLog.Status.ALLOWED,
+                reason = if (uid <= 0) RequestLog.Reason.UID_UNKNOWN else null
+            )
+        }
+        return blocked
+    }
+
+    /** Решение по имени из DNS-ответа: `true` — подменить ответ на NXDOMAIN. */
+    private fun decideDnsBlock(
+        host: String,
+        requested: String?,
+        uid: Int,
+        app: String?
+    ): Boolean {
+        if (AppSettings.isPaused()) return false
         // Явное разрешение исходного имени сильнее CNAME-цели: пользователь
         // разрешил сайт, а его A-запись пришла на сторонний CDN/трекер.
         if (requested != null && requested != host && HostRules.isAllowed(requested)) return false
 
-        val app = if (uid >= 10_000) packageNameForUid(uid) else null
         if (app != null && app in exemptPackages) return false
         if (HostRules.isAllowed(host)) return false
 
@@ -973,27 +1021,33 @@ class BlockVpnService : VpnService() {
         val kind: BlockStats.Kind
         val status: RequestLog.Status
         val pattern: String?
+        // Порядок важен: домен из обоих списков считается рекламой.
+        // Пользовательское правило остаётся отдельной категорией и идёт первым.
         when {
             custom -> {
                 kind = BlockStats.Kind.TRACKER
                 status = RequestLog.Status.CUSTOM_BLOCKED
                 pattern = null
             }
-            tracker != null -> {
-                kind = BlockStats.Kind.TRACKER
-                status = RequestLog.Status.TRACKER
-                pattern = tracker
-            }
-            else -> {
+            ads != null -> {
                 kind = BlockStats.Kind.ADS
                 status = RequestLog.Status.ADS
                 pattern = ads
             }
+            else -> {
+                kind = BlockStats.Kind.TRACKER
+                status = RequestLog.Status.TRACKER
+                pattern = tracker
+            }
         }
 
         blockedCount.incrementAndGet()
-        BlockStats.record(owner, host, kind)
-        if (kind == BlockStats.Kind.TRACKER) applyThrottle(owner)
+        BlockStats.record(owner, host, kind, exact = app != null)
+
+        // Троттлинг включаем по факту совпадения с трекерным списком, а не по
+        // [kind]: домен из обоих списков пишется в рекламу, но троттлинг
+        // для него должен работать как раньше.
+        if (custom || tracker != null) applyThrottle(owner)
         if (RequestLog.isEnabled) {
             RequestLog.record(
                 owner,
@@ -1070,14 +1124,16 @@ class BlockVpnService : VpnService() {
                 if (trackerHit == null) trackerHit = host
                 continue
             }
-            if (blockTrackers && TrackerBlocklist.findMatch(host) != null) {
-                blockedHosts.add(host)
-                if (trackerHit == null) trackerHit = host
-                continue
-            }
+            // Рекламу проверяем раньше трекеров: домен, попавший в оба
+            // списка, считается рекламой.
             if (blockAds && AdBlocklist.findMatch(host) != null) {
                 blockedHosts.add(host)
                 if (adsHit == null) adsHit = host
+                continue
+            }
+            if (blockTrackers && TrackerBlocklist.findMatch(host) != null) {
+                blockedHosts.add(host)
+                if (trackerHit == null) trackerHit = host
             }
         }
 
@@ -1091,15 +1147,15 @@ class BlockVpnService : VpnService() {
             return Allowed()
         }
 
-        val host = trackerHit ?: adsHit ?: return Allowed()
-        val kind = if (trackerHit != null) BlockStats.Kind.TRACKER else BlockStats.Kind.ADS
+        val host = adsHit ?: trackerHit ?: return Allowed()
+        val kind = if (adsHit != null) BlockStats.Kind.ADS else BlockStats.Kind.TRACKER
         blockedCount.incrementAndGet()
         // В туннеле UID точный: пишем ровно то приложение, которому
         // принадлежит соединение. База связей здесь не подменяет владельца —
         // иначе «точное определение» перестаёт быть точным. Незнакомую пару
         // UI помечает звёздочкой и показывает сырой домен.
-        BlockStats.record(app, host, kind)
-        if (kind == BlockStats.Kind.TRACKER) applyThrottle(app)
+        BlockStats.record(app, host, kind, exact = app != BlockStats.OTHER)
+        if (trackerHit != null) applyThrottle(app)
         if (RequestLog.isEnabled) {
             RequestLog.record(
                 app,
@@ -1933,40 +1989,32 @@ class BlockVpnService : VpnService() {
                     Log.d(TAG, "Пользователь разрешил хост: $qname")
                 } else {
                     val owner = app ?: BlockStats.OTHER
-                    val isTracker = trackersMatch
-                    val kind = if (isTracker) BlockStats.Kind.TRACKER else BlockStats.Kind.ADS
+                    // Домен из обоих списков считается рекламой: проверка
+                    // рекламы идёт первой, трекер — только если её нет.
+                    val isAds = adsMatchBlocked
+                    val kind = if (isAds) BlockStats.Kind.ADS else BlockStats.Kind.TRACKER
                     blockedCount.incrementAndGet()
                     // База связей: подтверждённая пара остаётся у приложения,
                     // а заведомо чужие трекеры уходят в «Другое».
                     val statsOwner = AppTrackerMap.statsOwner(owner, qname)
                     BlockStats.record(statsOwner, qname, kind)
                     Log.d(TAG, "Заблокировано: $qname (${kind.name})")
-                    val pattern = if (isTracker) trackerMatch else adsMatch
-                    if (isTracker) {
-                        // Троттлинг — только если трекер действительно
-                        // принадлежит приложению. Иначе из-за ошибочной пары
-                        // можно целиком отключить интернет невиновному app.
-                        if (statsOwner != BlockStats.OTHER) applyThrottle(owner)
-                        if (logging) RequestLog.record(
-                            statsOwner,
-                            qname,
-                            RequestLog.Status.TRACKER,
-                            srcIpStr,
-                            dstIpStr,
-                            pattern,
-                            reasonFor(owner, statsOwner)
-                        )
-                    } else if (logging) {
-                        RequestLog.record(
-                            statsOwner,
-                            qname,
-                            RequestLog.Status.ADS,
-                            srcIpStr,
-                            dstIpStr,
-                            pattern,
-                            reasonFor(owner, statsOwner)
-                        )
-                    }
+                    val pattern = if (isAds) adsMatch else trackerMatch
+                    // Троттлинг — только если трекер действительно
+                    // принадлежит приложению. Иначе из-за ошибочной пары
+                    // можно целиком отключить интернет невиновному app.
+                    // Включаем по совпадению с трекерным списком: домен из
+                    // обоих списков пишется в рекламу, но троттлинг сохраняется.
+                    if (trackersMatch && statsOwner != BlockStats.OTHER) applyThrottle(owner)
+                    if (logging) RequestLog.record(
+                        statsOwner,
+                        qname,
+                        if (isAds) RequestLog.Status.ADS else RequestLog.Status.TRACKER,
+                        srcIpStr,
+                        dstIpStr,
+                        pattern,
+                        reasonFor(owner, statsOwner)
+                    )
                     // NXDOMAIN вместо «тишины»: клиент завершает запрос сразу, без
                     // таймаута и повторов, которые могли бы «проскочить» мимо фильтра.
                     buildBlockResponse(packet, dnsStart, len)?.let {
@@ -2008,10 +2056,36 @@ class BlockVpnService : VpnService() {
     /**
      * Трекер-троттлинг: копим трекерные блоки приложения за [THROTTLE_WINDOW_MS];
      * больше [THROTTLE_HIT_LIMIT] за окно — полностью отключаем DNS этого
-     * приложения на [THROTTLE_DURATION_MS]. Собственные и «система» не банятся.
+     * приложения на [THROTTLE_DURATION_MS]. Собственные, «система» и приложение
+     * на переднем плане не банятся: пользователь сейчас им пользуется, и обрыв
+     * интернета выглядел бы как поломка самого приложения.
      */
     private fun applyThrottle(app: String) {
         if (app == BlockStats.SYSTEM || app == BlockStats.OTHER || app in exemptPackages) return
+        // Без «Доступа к использованию приложений» мы не знаем, какое
+        // приложение сейчас на экране, и можем оборвать интернет тому, чем
+        // пользователь как раз пользуется. В таком состоянии не баним:
+        // лучше не троттлить вообще, чем ломать активное приложение.
+        if (!hasUsageAccess()) {
+            if (!warnedNoUsageAccess) {
+                warnedNoUsageAccess = true
+                Log.w(
+                    TAG,
+                    "Троттлинг отключён: нет доступа к UsageStats, " +
+                        "переднее приложение определить нельзя"
+                )
+            }
+            return
+        }
+        if (app == currentForegroundPackage()) {
+            // Выход из фона: снимаем возможный бан и не копим новые хиты.
+            trackerHits.remove(app)
+            if (throttledUntil.remove(app) != null) {
+                activeThrottles = throttledUntil.size
+                Log.i(TAG, "Троттлинг \"$app\" снят: приложение на переднем плане")
+            }
+            return
+        }
         val now = System.currentTimeMillis()
         val hits = trackerHits.getOrPut(app) { mutableListOf() }
         hits.add(now)
@@ -2030,12 +2104,120 @@ class BlockVpnService : VpnService() {
         val now = System.currentTimeMillis()
         val until = throttledUntil[app]
         if (until != null) {
-            if (now < until) return true
+            if (now < until && app != currentForegroundPackage()) return true
             throttledUntil.remove(app)
         }
         throttledUntil.keys.removeIf { throttledUntil[it]!! < now }
         activeThrottles = throttledUntil.size
         return false
+    }
+
+    /**
+     * Пакет, который сейчас на переднем плане, либо null.
+     *
+     * Основной источник — [UsageStatsManager]: события `ACTIVITY_RESUMED` /
+     * `ACTIVITY_PAUSED` (на старых версиях это `MOVE_TO_FOREGROUND` /
+     * `MOVE_TO_BACKGROUND` с теми же кодами) позволяют точно знать, какой
+     * Activity видит пользователь. Чтение инкрементальное: курсор хранит
+     * время последнего разбора, поэтому повторные вызовы забирают только
+     * новые события. Результат кэшируется на [FOREGROUND_CACHE_MS], чтобы
+     * каждый трекерный запрос не превращался в IPC.
+     *
+     * Без разрешения «Доступ к использованию приложений» вернёт null:
+     * `ActivityManager` на современных Android показывает только собственный
+     * процесс и для чужих приложений бесполезен, поэтому не притворяемся,
+     * что знаем ответ.
+     */
+    private fun currentForegroundPackage(): String? {
+        val now = System.currentTimeMillis()
+        synchronized(foregroundLock) {
+            if (foregroundCheckedAt != 0L && now - foregroundCheckedAt < FOREGROUND_CACHE_MS)
+                return foregroundPackage
+        }
+        val detected = detectForegroundPackage(now)
+        synchronized(foregroundLock) {
+            foregroundPackage = detected
+            foregroundCheckedAt = System.currentTimeMillis()
+        }
+        return detected
+    }
+
+    /** Читает новые события UsageStats и обновляет [foregroundPackage]. */
+    private fun detectForegroundPackage(now: Long): String? {
+        if (!hasUsageAccess()) return null
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+
+        val (from, snapshotPackage, snapshotActivity) = synchronized(foregroundLock) {
+            val earliest = now - FOREGROUND_INITIAL_LOOKBACK_MS
+            // Не читаем всю историю после долгой паузы: состояние из кэша
+            // сохраняется, а окно остаётся ограниченным.
+            val from = when {
+                foregroundCursorMs == 0L || foregroundCursorMs > now -> earliest
+                foregroundCursorMs < earliest -> earliest
+                else -> foregroundCursorMs
+            }
+            Triple(from, foregroundPackage, foregroundActivity)
+        }
+        var current = snapshotPackage
+        var currentActivity = snapshotActivity
+
+        try {
+            val events = usm.queryEvents(from, now)
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                when (event.eventType) {
+                    // ACTIVITY_RESUMED и MOVE_TO_FOREGROUND — один и тот же код (1).
+                    UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        current = event.packageName
+                        currentActivity = event.className
+                    }
+                    // ACTIVITY_PAUSED/STOPPED и MOVE_TO_BACKGROUND — код 2.
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.ACTIVITY_STOPPED -> {
+                        // Гасим только тот экран, который был передним: пауза
+                        // соседнего Activity того же пакета не должна его терять.
+                        if (event.packageName == current &&
+                            (currentActivity == null || event.className == null ||
+                                event.className == currentActivity)
+                        ) {
+                            current = null
+                            currentActivity = null
+                        }
+                    }
+                    // Экран выключен — видимого приложения нет до следующего resume.
+                    UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
+                        current = null
+                        currentActivity = null
+                    }
+                }
+            }
+            synchronized(foregroundLock) {
+                foregroundCursorMs = now
+                foregroundActivity = currentActivity
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Не удалось прочитать события UsageStats", e)
+            return null
+        }
+        return current?.takeIf { it != packageName }
+    }
+
+    /** Выдан ли «Доступ к использованию приложений». */
+    @Suppress("DEPRECATION")
+    private fun hasUsageAccess(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName
+            )
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
     }
 
     /**
@@ -2575,18 +2757,20 @@ class BlockVpnService : VpnService() {
         val qname = DnsParser.readQName(query, 12, query.size) ?: return null
         // Пользовательское разрешение сильнее автоматической CNAME-блокировки.
         if (HostRules.isAllowed(qname)) return null
-        for (target in info.cnames) {
-            val host = target.lowercase().trimEnd('.')
-            if (host.isEmpty()) continue
-            if (AppSettings.blockTrackers()) {
-                TrackerBlocklist.findMatch(host)?.let {
-                    return target to BlockStats.Kind.TRACKER
-                }
+        // Реклама проверяется по всей цепочке раньше трекеров: цель из обоих
+        // списков считается рекламой.
+        if (AppSettings.blockAds()) {
+            for (target in info.cnames) {
+                val host = target.lowercase().trimEnd('.')
+                if (host.isEmpty()) continue
+                AdBlocklist.findMatch(host)?.let { return target to BlockStats.Kind.ADS }
             }
-            if (AppSettings.blockAds()) {
-                AdBlocklist.findMatch(host)?.let {
-                    return target to BlockStats.Kind.ADS
-                }
+        }
+        if (AppSettings.blockTrackers()) {
+            for (target in info.cnames) {
+                val host = target.lowercase().trimEnd('.')
+                if (host.isEmpty()) continue
+                TrackerBlocklist.findMatch(host)?.let { return target to BlockStats.Kind.TRACKER }
             }
         }
         return null

@@ -22,7 +22,7 @@ internal object BrandNames {
         Brand(Color(0xFFFC3F1D), "Я", "Яндекс", R.drawable.ic_brand_yandex) {
             it.contains("yandex") || it.contains("yastatic") ||
                 it.contains("yardianalytics") || it.contains("yadro") ||
-                it.contains("ya.ru") || it.equals("yandex") ||
+                it.contains("ya.ru") || it.equals("yandex") || it.equals("naydex") ||
                 it.contains("network-lc") || it.contains("yango")
         },
         Brand(Color(0xFF4285F4), "G", "DoubleClick (Google)", R.drawable.ic_brand_google) {
@@ -31,7 +31,7 @@ internal object BrandNames {
         Brand(Color(0xFF4285F4), "G", "Google", R.drawable.ic_brand_google) {
             it.contains("google") || it.contains("gstatic") ||
                 it.contains("app-measurement") || it.contains("crashlytics") ||
-                it.contains("firebase") || it.equals("googl")
+                it.contains("firebase") || it.equals("goog")
         },
         Brand(Color(0xFF005FF9), "@", "Mail.ru", R.drawable.ic_brand_mail_ru) {
             it.contains("mail.ru") || it.equals("mail")
