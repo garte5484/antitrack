@@ -22,6 +22,9 @@
 int max_tun_msg = 0;
 extern int loglevel;
 extern FILE *pcap_file;
+extern char socks5_addr[INET6_ADDRSTRLEN + 1];
+extern int socks5_port;
+extern int socks5_block_quic;
 
 uint16_t get_mtu() {
     return 10000;
@@ -328,10 +331,12 @@ void handle_ip(const struct arguments *args,
 
     // Check if allowed
     int allowed = 0;
+    int udp_session_exists = 0;
     struct allowed *redirect = NULL;
-    if (protocol == IPPROTO_UDP && has_udp_session(args, pkt, payload))
+    if (protocol == IPPROTO_UDP && has_udp_session(args, pkt, payload)) {
         allowed = 1; // could be a lingering/blocked session
-    else if (protocol == IPPROTO_TCP && (!syn || (uid == 0 && dport == 53)) && *server_name == 0)
+        udp_session_exists = 1;
+    } else if (protocol == IPPROTO_TCP && (!syn || (uid == 0 && dport == 53)) && *server_name == 0)
         allowed = 1; // assume existing session
     else {
         jobject objPacket = create_packet(
@@ -345,6 +350,14 @@ void handle_ip(const struct arguments *args,
     }
 
     // Handle allowed traffic
+    int quic_blocked = 0;
+    if (allowed && protocol == IPPROTO_UDP && socks5_block_quic &&
+        *socks5_addr && socks5_port && dport == 443) {
+        // QUIC идёт по UDP 443 и не может быть проксирован: блокируем его,
+        // чтобы клиент откатился на TCP и пошёл через SOCKS5.
+        allowed = 0;
+        quic_blocked = 1;
+    }
     if (allowed) {
         if (protocol == IPPROTO_ICMP || protocol == IPPROTO_ICMPV6)
             handle_icmp(args, pkt, length, payload, uid, epoll_fd);
@@ -353,10 +366,33 @@ void handle_ip(const struct arguments *args,
         else if (protocol == IPPROTO_TCP)
             handle_tcp(args, pkt, length, payload, uid, allowed, redirect, epoll_fd);
     } else {
-        if (protocol == IPPROTO_UDP)
+        if (protocol == IPPROTO_UDP && !(quic_blocked && udp_session_exists))
             block_udp(args, pkt, length, payload, uid);
         else if (protocol == IPPROTO_TCP && *server_name != 0 && !allowed)
             handle_tcp(args, pkt, length, payload, uid, allowed, redirect, epoll_fd); // RST
+        else if (protocol == IPPROTO_TCP && syn && !allowed && dport == 853) {
+            // DoT к резолверу VPN заблокирован: отвечаем RST, не открывая
+            // соединение. Иначе SYN молча теряется и Android ждёт таймаут,
+            // прежде чем откатиться на обычный DNS:53 через фильтр.
+            const struct tcphdr *tcphdr = (const struct tcphdr *) payload;
+            struct tcp_session rst;
+            memset(&rst, 0, sizeof(struct tcp_session));
+            rst.version = version;
+            rst.local_seq = 0;
+            rst.remote_seq = ntohl(tcphdr->seq);
+            rst.local_start = rst.remote_seq;
+            if (version == 4) {
+                memcpy(&rst.saddr.ip4, saddr, 4);
+                memcpy(&rst.daddr.ip4, daddr, 4);
+            } else {
+                memcpy(&rst.saddr.ip6, saddr, 16);
+                memcpy(&rst.daddr.ip6, daddr, 16);
+            }
+            rst.source = tcphdr->source;
+            rst.dest = tcphdr->dest;
+            rst.state = TCP_LISTEN;
+            write_rst(args, &rst);
+        }
 
         log_android(ANDROID_LOG_WARN, "Address v%d p%d %s/%u syn %d not allowed",
                     version, protocol, dest, dport, syn);

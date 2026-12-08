@@ -4,14 +4,22 @@ import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * Настройки блокировки по отдельным приложениям.
+ * Приложения, исключённые из VPN.
  *
- * По умолчанию для всех приложений блокировка трекеров включена.
+ * По умолчанию через VPN проходят все приложения и фильтруются целиком:
+ * и трекеры, и реклама. Выключенный переключатель в диалоге статистики
+ * добавляет пакет в список исключений — его трафик идёт напрямую и никак
+ * не фильтруется.
  */
 object PerAppSettings {
 
     private const val PREF_NAME = "per_app_settings"
-    private const val KEY_BLOCK_TRACKERS_PREFIX = "block_trackers_"
+    /**
+     * Исторический префикс ключа: раньше здесь хранилось «блокировать трекеры».
+     * Значение `false` по-прежнему означает «приложение исключено из VPN»,
+     * поэтому старые настройки читаются без миграции.
+     */
+    private const val KEY_EXCLUDED_PREFIX = "block_trackers_"
 
     private var prefs: SharedPreferences? = null
 
@@ -21,36 +29,38 @@ object PerAppSettings {
         }
     }
 
-    fun isTrackerBlockingEnabled(packageName: String): Boolean {
+    /** Приложение проходит через VPN и фильтруется. */
+    fun isFiltered(packageName: String): Boolean {
         val p = prefs ?: return true
-        return p.getBoolean(KEY_BLOCK_TRACKERS_PREFIX + packageName, true)
+        return p.getBoolean(KEY_EXCLUDED_PREFIX + packageName, true)
     }
 
-    fun setTrackerBlockingEnabled(packageName: String, enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_BLOCK_TRACKERS_PREFIX + packageName, enabled)?.apply()
+    fun setFiltered(packageName: String, filtered: Boolean) {
+        val p = prefs ?: return
+        val editor = p.edit()
+        if (filtered) editor.remove(KEY_EXCLUDED_PREFIX + packageName)
+        else editor.putBoolean(KEY_EXCLUDED_PREFIX + packageName, false)
+        editor.apply()
     }
 
-    /**
-     * Пакеты, для которых блокировка трекеров выключена. Они полностью
-     * исключаются из VPN, чтобы их DNS-трафик шёл напрямую.
-     */
-    fun disabledTrackerPackages(): Set<String> {
+    /** Пакеты, которые пользователь исключил из VPN. */
+    fun excludedPackages(): Set<String> {
         val all = prefs?.all ?: return emptySet()
         return all.asSequence()
-            .filter { (key, value) -> key.startsWith(KEY_BLOCK_TRACKERS_PREFIX) && value == false }
-            .map { (key, _) -> key.removePrefix(KEY_BLOCK_TRACKERS_PREFIX) }
+            .filter { (key, value) -> key.startsWith(KEY_EXCLUDED_PREFIX) && value == false }
+            .map { (key, _) -> key.removePrefix(KEY_EXCLUDED_PREFIX) }
             .toSet()
     }
 
     /** Полностью заменяет список исключённых приложений (импорт резервной копии). */
-    fun replaceDisabledPackages(packages: Set<String>) {
+    fun replaceExcludedPackages(packages: Set<String>) {
         val p = prefs ?: return
         val editor = p.edit()
         for (key in p.all.keys) {
-            if (key.startsWith(KEY_BLOCK_TRACKERS_PREFIX)) editor.remove(key)
+            if (key.startsWith(KEY_EXCLUDED_PREFIX)) editor.remove(key)
         }
         for (pkg in packages) {
-            if (pkg.isNotBlank()) editor.putBoolean(KEY_BLOCK_TRACKERS_PREFIX + pkg, false)
+            if (pkg.isNotBlank()) editor.putBoolean(KEY_EXCLUDED_PREFIX + pkg, false)
         }
         editor.apply()
     }

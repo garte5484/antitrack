@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.provider.Settings
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -37,6 +38,7 @@ import ru.tapps.trackerblocker.stable.tunnel.TunnelDnsTable
 import ru.tapps.trackerblocker.stable.tunnel.Usage
 import java.io.File
 import java.io.IOException
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.text.SimpleDateFormat
@@ -98,6 +100,8 @@ class BlockVpnService : VpnService() {
     private external fun jniClear(context: Long)
     private external fun jniDone(context: Long)
     private external fun jniGetMtu(): Int
+    private external fun jniSocks5(addr: String, port: Int, username: String, password: String)
+    private external fun jniSocks5BlockQuic(enabled: Boolean)
 
     private var tunnel: ParcelFileDescriptor? = null
     private var tunnelWriter: java.io.FileDescriptor? = null
@@ -107,6 +111,18 @@ class BlockVpnService : VpnService() {
     /** Набор пакетов, исключённых из VPN на момент последнего establish(). */
     @Volatile
     private var appliedExcludedPackages: Set<String> = emptySet()
+
+    /** Настройки прокси, с которыми запущен нативный стек. */
+    @Volatile
+    private var appliedProxySignature: String = ""
+
+    /**
+     * DNS-серверы, объявленные в текущем VPN. По ним отличаем DoT к нашему
+     * резолверу (его нужно разорвать, чтобы Android откатился на DNS:53)
+     * от чужих DoT-соединений, которые трогать нельзя.
+     */
+    @Volatile
+    private var tunnelDnsAddresses: Set<String> = emptySet()
 
     /** Обновление уведомления после окончания паузы. */
     private val notifyHandler = Handler(Looper.getMainLooper())
@@ -557,11 +573,15 @@ class BlockVpnService : VpnService() {
                 // режим блокировки другие, пересоздаём туннель: и то и другое
                 // применяется только в момент establish().
                 val modeChanged = AppSettings.blockMode() != appliedMode
-                if (running && (excludedPackages() != appliedExcludedPackages || modeChanged)) {
+                val proxyChanged = AppSettings.proxySignature() != appliedProxySignature
+                if (running &&
+                    (excludedPackages() != appliedExcludedPackages || modeChanged || proxyChanged)
+                ) {
                     Log.i(
                         TAG,
                         "Настройки VPN изменились" +
-                            " (режим: ${AppSettings.blockMode()}, был $appliedMode)" +
+                            " (режим: ${AppSettings.blockMode()}, был $appliedMode" +
+                            ", прокси: ${if (proxyChanged) "изменён" else "без изменений"})" +
                             " — пересоздаю туннель"
                     )
                     teardown()
@@ -750,17 +770,27 @@ class BlockVpnService : VpnService() {
                 .addRoute("0.0.0.0", 0)
                 .addRoute("2000::", 3) // глобальный unicast IPv6
 
-            // Если выбран конкретный резолвер, сообщаем его системе. Для
-            // «системного» ничего не добавляем: Android возьмёт DNS текущей
-            // сети, а нативный стек всё равно перехватит и разберёт ответы.
+            // DNS всегда объявляем внутри VPN. Без addDnsServer Android
+            // резолвит имена через DNS физической сети мимо туннеля, и
+            // нативный стек не видит ни запросов, ни ответов: блокировок и
+            // статистики нет вообще. Для «Системного» сначала узнаём адреса
+            // текущей сети, иначе добавить будет нечего.
+            if (DnsProviders.byId(AppSettings.dnsProviderId()).id == DnsProviders.SYSTEM_ID) {
+                refreshSystemDns()
+            }
+            val applied = LinkedHashSet<String>()
             for (ip in tunnelDnsServers()) {
                 try {
                     builder.addDnsServer(ip)
+                    applied.add(ip)
                 } catch (e: IllegalArgumentException) {
                     Log.w(TAG, "Некорректный DNS-сервер: $ip", e)
                 }
             }
+            tunnelDnsAddresses = applied
+            Log.i(TAG, "DNS туннеля: ${applied.ifEmpty { listOf("нет") }}")
         } else {
+            tunnelDnsAddresses = emptySet()
             builder.setMtu(MTU)
                 .addAddress(TUN_IP, TUN_PREFIX)
                 .addRoute(DNS_IP, DNS_ROUTE_PREFIX)
@@ -793,21 +823,35 @@ class BlockVpnService : VpnService() {
     }
 
     /**
-     * DNS-серверы для режима полного туннеля: выбранный пользователем
-     * резолвер либо ничего для «системного».
+     * DNS-серверы для режима полного туннеля. Для «Системного» это DNS
+     * физической сети плюс запасной резолвер, для остальных — адреса
+     * выбранного провайдера.
      */
     private fun tunnelDnsServers(): List<String> {
         val provider = DnsProviders.byId(AppSettings.dnsProviderId())
-        if (provider.id == DnsProviders.SYSTEM_ID) return emptyList()
-        if (provider.custom) {
-            return AppSettings.customDnsServers().filter { isNumericAddress(it) }.take(4)
-        }
-        return (provider.ipv4.take(2) + provider.ipv6.take(2))
+        return TunnelDns.servers(
+            provider = provider,
+            systemDns = if (provider.id == DnsProviders.SYSTEM_ID) systemDnsServers else emptyList(),
+            customDns = if (provider.custom) AppSettings.customDnsServers() else emptyList(),
+            fallback = FALLBACK_DNS_IPV4
+        )
     }
+
+    /** Текущий режим «Частного DNS» Android: off / opportunistic / hostname. */
+    private fun privateDnsMode(): String? = runCatching {
+        Settings.Global.getString(contentResolver, "private_dns_mode")
+    }.getOrNull()
 
     /** Приложения, которые не должны проходить через VPN. */
     private fun excludedPackages(): Set<String> =
-        exemptPackages + PerAppSettings.disabledTrackerPackages()
+        exemptPackages + PerAppSettings.excludedPackages()
+
+    /**
+     * Приложение не фильтруется: либо системное исключение (само приложение,
+     * Mangum), либо пользователь исключил его из VPN в статистике.
+     */
+    private fun isExcludedFromVpn(app: String?): Boolean =
+        app != null && (app in exemptPackages || !PerAppSettings.isFiltered(app))
 
     // ———————————————————— полный туннель: нативный стек ————————————————————
 
@@ -860,7 +904,14 @@ class BlockVpnService : VpnService() {
             Log.e(TAG, "Не удалось запустить нативный стек", e)
             return
         }
+        val proxySignature = AppSettings.proxySignature()
+        // Фиксируем подпись до старта потока: иначе быстрый повторный
+        // ACTION_REFRESH успел бы решить, что настройки изменились.
+        appliedProxySignature = proxySignature
         val thread = Thread({
+            // Разрешение имени прокси может ходить в DNS, поэтому делаем это
+            // в фоновом потоке до старта обработки пакетов.
+            applyProxySettings()
             Log.i(TAG, "Нативный стек запущен")
             try {
                 // fwd53=false: DNS не перенаправляем на прокси, а пропускаем
@@ -883,6 +934,50 @@ class BlockVpnService : VpnService() {
         thread.isDaemon = true
         nativeThread = thread
         thread.start()
+    }
+
+    /**
+     * Передаёт нативному стеку адрес SOCKS5-прокси. Вызывается в фоновом
+     * потоке до [jniRun]: разрешение доменного имени может блокировать.
+     */
+    private fun applyProxySettings() {
+        if (!AppSettings.proxyEnabled()) {
+            jniSocks5("", 0, "", "")
+            jniSocks5BlockQuic(false)
+            return
+        }
+        val rawHost = AppSettings.proxyHost().trim().removePrefix("[").removeSuffix("]")
+        val port = AppSettings.proxyPort()
+        val user = AppSettings.proxyUsername()
+        val pass = AppSettings.proxyPassword()
+        if (rawHost.isEmpty() || port !in 1..65535 ||
+            user.toByteArray(Charsets.UTF_8).size > 127 ||
+            pass.toByteArray(Charsets.UTF_8).size > 127
+        ) {
+            Log.w(TAG, "Прокси: некорректные настройки")
+            jniSocks5("", 0, "", "")
+            jniSocks5BlockQuic(false)
+            return
+        }
+        val addresses = try {
+            InetAddress.getAllByName(rawHost)
+        } catch (e: Exception) {
+            Log.w(TAG, "Прокси: не удалось разрешить $rawHost", e)
+            null
+        }
+        // В мобильных сетях IPv6 часто «есть, но не работает», поэтому
+        // предпочитаем IPv4-адрес прокси, если он доступен.
+        val ip = addresses?.firstOrNull { it is Inet4Address }?.hostAddress
+            ?: addresses?.firstOrNull()?.hostAddress
+        if (ip == null || ip.length > 45) {
+            Log.w(TAG, "Прокси: не удалось получить IP для $rawHost")
+            jniSocks5("", 0, "", "")
+            jniSocks5BlockQuic(false)
+            return
+        }
+        Log.i(TAG, "Прокси: $ip:$port")
+        jniSocks5(ip, port, user, pass)
+        jniSocks5BlockQuic(AppSettings.proxyBlockQuic())
     }
 
     private fun stopNativeStack() {
@@ -911,6 +1006,9 @@ class BlockVpnService : VpnService() {
             }
         }
         tunnelDns.clear()
+        // В DNS-режиме прокси не применяется: сбрасываем подпись, чтобы
+        // следующий ACTION_REFRESH не перезапускал туннель из-за неё.
+        appliedProxySignature = ""
     }
 
     private fun destroyNativeContext() {
@@ -962,10 +1060,11 @@ class BlockVpnService : VpnService() {
 
     /**
      * Блокировка по имени из DNS-ответа в полном туннеле. Сюда нативный стек
-     * передаёт UID запросившего приложения, поэтому учитываются per-app
-     * настройки, а статистика пишется сразу. При `true` native подменяет ответ
-     * на NXDOMAIN: приложение не получает IP и не открывает соединение — тот же
-     * барьер, что и в режиме «Только DNS», но без потери точной атрибуции.
+     * передаёт UID запросившего приложения, поэтому приложения, исключённые
+     * из VPN, пропускаются, а статистика пишется сразу. При `true` native
+     * подменяет ответ на NXDOMAIN: приложение не получает IP и не открывает
+     * соединение — тот же барьер, что и в режиме «Только DNS», но без потери
+     * точной атрибуции.
      */
     @Keep
     fun isDnsBlocked(name: String?, uid: Int, qname: String?): Boolean {
@@ -1005,15 +1104,14 @@ class BlockVpnService : VpnService() {
         // разрешил сайт, а его A-запись пришла на сторонний CDN/трекер.
         if (requested != null && requested != host && HostRules.isAllowed(requested)) return false
 
-        if (app != null && app in exemptPackages) return false
+        if (isExcludedFromVpn(app)) return false
         if (HostRules.isAllowed(host)) return false
 
         val custom = HostRules.isBlocked(host)
-        // Per-app переключатель относится только к трекерам: рекламу глушим
-        // всегда, как и в DNS-режиме.
-        val tracker = if (AppSettings.blockTrackers() &&
-            (app == null || PerAppSettings.isTrackerBlockingEnabled(app))
-        ) TrackerBlocklist.findMatch(host) else null
+        // Приложение, исключённое из VPN, сюда уже не попадает: проверка выше.
+        // Отдельного «только трекеры» режима нет — приложение либо фильтруется
+        // целиком, либо идёт напрямую.
+        val tracker = if (AppSettings.blockTrackers()) TrackerBlocklist.findMatch(host) else null
         val ads = if (AppSettings.blockAds()) AdBlocklist.findMatch(host) else null
         if (!custom && tracker == null && ads == null) return false
 
@@ -1085,10 +1183,10 @@ class BlockVpnService : VpnService() {
         val app = if (uid > 0) packageNameForUid(uid) else BlockStats.OTHER
         val ip = packet.daddr
 
-        // Своё приложение и явно исключённые пакеты не фильтруем.
-        if (uid == Process.myUid() || app in exemptPackages) return Allowed()
+        // Своё приложение и исключённые пакеты не фильтруем: их трафик должен
+        // идти напрямую, как и в DNS-режиме.
+        if (uid == Process.myUid() || isExcludedFromVpn(app)) return Allowed()
         if (AppSettings.isPaused()) return Allowed()
-        if (uid > 0 && !PerAppSettings.isTrackerBlockingEnabled(app)) return Allowed()
 
         // Троттлинг: приложение недавно активно слало трекеры — на время
         // отключаем ему весь трафик, включая DNS.
@@ -1096,6 +1194,22 @@ class BlockVpnService : VpnService() {
             if (RequestLog.isEnabled) {
                 RequestLog.record(app, ip ?: "", RequestLog.Status.THROTTLE, null, ip, null)
             }
+            return null
+        }
+
+        // «Частный DNS» в режиме «Авто» шифрует запросы к DNS-серверам VPN
+        // по TLS (853). Native разбирает только 53, поэтому такие ответы
+        // невидимы, а статистика остаётся пустой. Рвём DoT именно к нашим
+        // резолверам — Android откатится на обычный DNS:53 через туннель.
+        if (packet.dport == TunnelDns.DNS_TLS_PORT && tunnelDnsAddresses.isNotEmpty() &&
+            TunnelDns.shouldBlockDnsOverTls(
+                packet.dport,
+                ip,
+                tunnelDnsAddresses,
+                privateDnsMode()
+            )
+        ) {
+            Log.d(TAG, "Туннель: DoT к $ip заблокирован — DNS пойдёт через фильтр")
             return null
         }
 
@@ -1970,19 +2084,18 @@ class BlockVpnService : VpnService() {
         val adsMatch = if (AppSettings.blockAds()) AdBlocklist.findMatch(qname) else null
         val hostAllowedByUser = HostRules.isAllowed(qname)
 
-        // Автор запроса нужен для лога, per-app настроек и трекер-троттлинга.
+        // Автор запроса нужен для лога, исключений и трекер-троттлинга.
         val app = if (trackerMatch != null || adsMatch != null || logging || activeThrottles > 0) {
             attributedApp(srcIp, dstIp, srcPort)
         } else {
             null
         }
 
-        val trackersMatch = trackerMatch != null &&
-            (app == null || PerAppSettings.isTrackerBlockingEnabled(app))
+        val trackersMatch = trackerMatch != null
         val adsMatchBlocked = adsMatch != null
 
         if (trackersMatch || adsMatchBlocked) {
-            if ((app != null && app in exemptPackages) || isExemptAppRequest(srcIp, dstIp, srcPort)) {
+            if (isExcludedFromVpn(app) || isExemptAppRequest(srcIp, dstIp, srcPort)) {
                 Log.d(TAG, "Не блокируем от исключённого приложения: $qname")
             } else {
                 if (hostAllowedByUser) {
@@ -2061,7 +2174,7 @@ class BlockVpnService : VpnService() {
      * интернета выглядел бы как поломка самого приложения.
      */
     private fun applyThrottle(app: String) {
-        if (app == BlockStats.SYSTEM || app == BlockStats.OTHER || app in exemptPackages) return
+        if (app == BlockStats.SYSTEM || app == BlockStats.OTHER || isExcludedFromVpn(app)) return
         // Без «Доступа к использованию приложений» мы не знаем, какое
         // приложение сейчас на экране, и можем оборвать интернет тому, чем
         // пользователь как раз пользуется. В таком состоянии не баним:
@@ -2222,7 +2335,7 @@ class BlockVpnService : VpnService() {
 
     /**
      * Решает, кто автор DNS-запроса. Используется для статистики, лога,
-     * per-app настроек, троттлинга и освобождения собственных приложений.
+     * исключений из VPN, троттлинга и освобождения собственных приложений.
      *
      * На Android DNS-запросы уходят через системный резолвер netd, поэтому
      * исходный сокет почти всегда «системный» (uid 0/1000) и по нему приложение
@@ -2360,11 +2473,11 @@ class BlockVpnService : VpnService() {
      */
     private fun isExemptAppRequest(srcIp: ByteArray, dstIp: ByteArray, srcPort: Int): Boolean {
         val uid = uidForSourcePort(srcPort)
-        if (packageNameForUid(uid) in exemptPackages) return true
+        if (isExcludedFromVpn(packageNameForUid(uid))) return true
         val owner = probeAppName(srcIp, dstIp, srcPort)
-        if (owner != null && owner in exemptPackages) return true
+        if (isExcludedFromVpn(owner)) return true
         val recentUid = recentActiveApp()
-        return recentUid != null && packageNameForUid(recentUid) in exemptPackages
+        return recentUid != null && isExcludedFromVpn(packageNameForUid(recentUid))
     }
 
     /** Реальное приложение, последним передававшее данные в пределах ACTIVE_APP_WINDOW_MS. */
@@ -2713,9 +2826,7 @@ class BlockVpnService : VpnService() {
         val (target, kind) = blockedCname(info, dnsPayload) ?: return false
         val qname = DnsParser.readQName(dnsPayload, 12, dnsPayload.size) ?: return false
         val app = attributedApp(srcIp, dstIp, srcPort)
-        val trackerDisabled = kind == BlockStats.Kind.TRACKER &&
-            !PerAppSettings.isTrackerBlockingEnabled(app)
-        if (trackerDisabled || app in exemptPackages) return false
+        if (isExcludedFromVpn(app)) return false
 
         val owner = app
         blockedCount.incrementAndGet()
@@ -3001,6 +3112,18 @@ class BlockVpnService : VpnService() {
         }
     }
 
+    /**
+     * Конструктор уведомления с каналом появился в API 26, а minSdk — 24.
+     * На Android 7 уведомление строится без канала: каналов там ещё нет.
+     */
+    @Suppress("DEPRECATION")
+    private fun notificationBuilder(): Notification.Builder =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            Notification.Builder(this)
+        }
+
     private fun showNotification() {
         val waiting = awaitingOtherVpn
         val paused = !waiting && AppSettings.isPaused()
@@ -3014,7 +3137,7 @@ class BlockVpnService : VpnService() {
             paused -> getString(R.string.notification_paused_text, pauseEndText())
             else -> blockingStatusText()
         }
-        val builder = Notification.Builder(this, CHANNEL_ID)
+        val builder = notificationBuilder()
             .setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_stat_shield)

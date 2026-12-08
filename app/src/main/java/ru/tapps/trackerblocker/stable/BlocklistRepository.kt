@@ -60,12 +60,16 @@ object BlocklistRepository {
 
     private class Source(
         private val sourceName: String,
-        val url: String,
+        /** Зеркала одного файла: пробуются по порядку, пока одно не ответит. */
+        private val urls: List<String>,
         private val prefName: String,
         private val cacheVersion: Int,
         private val cacheFileName: String,
         private val onLoaded: (Set<String>) -> Unit
     ) {
+        /** Основной адрес — его показываем в интерфейсе. */
+        val url: String get() = urls.first()
+
         private val lock = Any()
 
         @Volatile
@@ -186,7 +190,25 @@ object BlocklistRepository {
             }
         }
 
+        /**
+         * Скачивает список, перебирая зеркала. Первое успешно разобранное
+         * содержимое побеждает; если не ответил ни один источник — бросаем
+         * последнюю ошибку, её залогирует вызывающий код.
+         */
         private fun download(): Set<String> {
+            var lastError: Exception? = null
+            for (url in urls) {
+                try {
+                    return downloadFrom(url)
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "$sourceName: источник недоступен — $url", e)
+                }
+            }
+            throw lastError ?: IOException("Нет доступных источников списка")
+        }
+
+        private fun downloadFrom(url: String): Set<String> {
             val connection = URL(url).openConnection() as HttpURLConnection
             connection.connectTimeout = 10_000
             connection.readTimeout = 30_000
@@ -213,7 +235,11 @@ object BlocklistRepository {
 
     private val trackersSource = Source(
         sourceName = "трекеры",
-        url = "https://raw.githubusercontent.com/garte5484/alltrackerlist/refs/heads/main/simple/lite",
+        urls = listOf(
+            "https://raw.githubusercontent.com/garte5484/alltrackerlist/refs/heads/main/simple/lite",
+            "https://cdn.jsdelivr.net/gh/garte5484/alltrackerlist@main/simple/lite",
+            "https://cdn.statically.io/gh/garte5484/alltrackerlist/main/simple/lite"
+        ),
         prefName = "blocklist_cache",
         cacheVersion = 4,
         cacheFileName = "antitrack_blocklist.txt"
@@ -221,7 +247,11 @@ object BlocklistRepository {
 
     private val adsSource = Source(
         sourceName = "реклама",
-        url = "https://raw.githubusercontent.com/garte5484/alladlist/refs/heads/main/simple/lite",
+        urls = listOf(
+            "https://raw.githubusercontent.com/garte5484/alladlist/refs/heads/main/simple/lite",
+            "https://cdn.jsdelivr.net/gh/garte5484/alladlist@main/simple/lite",
+            "https://cdn.statically.io/gh/garte5484/alladlist/main/simple/lite"
+        ),
         prefName = "blocklist_cache_ads",
         cacheVersion = 2,
         cacheFileName = "antitrack_adblock.txt"

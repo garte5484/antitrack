@@ -28,6 +28,7 @@ char socks5_addr[INET6_ADDRSTRLEN + 1];
 int socks5_port = 0;
 char socks5_username[127 + 1];
 char socks5_password[127 + 1];
+int socks5_block_quic = 0;
 int loglevel = ANDROID_LOG_WARN;
 
 extern int max_tun_msg;
@@ -119,6 +120,7 @@ Java_ru_tapps_trackerblocker_stable_BlockVpnService_jniInit(
     socks5_port = 0;
     *socks5_username = 0;
     *socks5_password = 0;
+    socks5_block_quic = 0;
     pcap_file = NULL;
 
     if (pthread_mutex_init(&ctx->lock, NULL))
@@ -315,13 +317,16 @@ Java_ru_tapps_trackerblocker_stable_BlockVpnService_jniSocks5(JNIEnv *env, jobje
     ng_add_alloc(username, "username");
     ng_add_alloc(password, "password");
 
-    strcpy(socks5_addr, addr);
+    strncpy(socks5_addr, addr, sizeof(socks5_addr) - 1);
+    socks5_addr[sizeof(socks5_addr) - 1] = '\0';
     socks5_port = port;
-    strcpy(socks5_username, username);
-    strcpy(socks5_password, password);
+    strncpy(socks5_username, username, sizeof(socks5_username) - 1);
+    socks5_username[sizeof(socks5_username) - 1] = '\0';
+    strncpy(socks5_password, password, sizeof(socks5_password) - 1);
+    socks5_password[sizeof(socks5_password) - 1] = '\0';
 
-    log_android(ANDROID_LOG_WARN, "SOCKS5 %s:%d user=%s",
-                socks5_addr, socks5_port, socks5_username);
+    log_android(ANDROID_LOG_WARN, "SOCKS5 %s:%d auth=%s",
+                socks5_addr, socks5_port, (*socks5_username ? "yes" : "no"));
 
     (*env)->ReleaseStringUTFChars(env, addr_, addr);
     (*env)->ReleaseStringUTFChars(env, username_, username);
@@ -329,6 +334,13 @@ Java_ru_tapps_trackerblocker_stable_BlockVpnService_jniSocks5(JNIEnv *env, jobje
     ng_delete_alloc(addr, __FILE__, __LINE__);
     ng_delete_alloc(username, __FILE__, __LINE__);
     ng_delete_alloc(password, __FILE__, __LINE__);
+}
+
+JNIEXPORT void JNICALL
+Java_ru_tapps_trackerblocker_stable_BlockVpnService_jniSocks5BlockQuic(
+        JNIEnv *env, jobject instance, jboolean enabled) {
+    socks5_block_quic = (enabled ? 1 : 0);
+    log_android(ANDROID_LOG_WARN, "SOCKS5 block QUIC %d", socks5_block_quic);
 }
 
 JNIEXPORT void JNICALL

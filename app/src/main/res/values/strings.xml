@@ -4,7 +4,6 @@
     <string name="vpn_session_name">AntiTrack — блокировка трекеров и рекламы</string>
     <string name="notification_channel_name">AntiTrack VPN</string>
     <string name="notification_title">AntiTrack активен</string>
-    <string name="notification_message">Защита включена, блокировки выполняются</string>
     <string name="notification_paused_title">AntiTrack на паузе</string>
     <string name="notification_paused_text">Блокировка приостановлена до %1$s</string>
     <string name="notification_action_pause">Пауза 15 мин</string>
@@ -40,7 +39,6 @@
     <string name="toggle_stop">Выключить защиту</string>
 
     <string name="settings_button">Настроить</string>
-    <string name="settings_title">Настройки</string>
     <string name="settings_block_trackers">Блокировать трекеры</string>
     <string name="settings_block_ads">Блокировать рекламу</string>
     <string name="settings_list_size">Списки: трекеров — %1$d, рекламных — %2$d</string>
@@ -134,7 +132,7 @@
     <string name="settings_tunnel_dns_note">DoT недоступен в режиме полного туннеля.</string>
     <string name="settings_tunnel_strict_ip">Строгая блокировка общих IP</string>
     <string name="settings_tunnel_strict_ip_hint">Блокировать адрес уже на этапе SYN, если на нём вместе с трекером живут обычные домены. Наружу не уходит даже попытка соединения, но выше риск сломать сайты и приложения на общих CDN.</string>
-    <string name="settings_block_mode_restart_hint">При активном «Частном DNS» (DoT) часть доменов в полном туннеле останется неизвестной.</string>
+    <string name="settings_block_mode_restart_hint">В режиме «Частный DNS» с указанным сервером часть доменов в полном туннеле останется неизвестной.</string>
     <string name="settings_section_dns">DNS-сервер</string>
     <string name="settings_dns_hint">Разрешённые запросы пересылаются выбранному серверу.</string>
     <string name="settings_dns_system">Системный (по умолчанию)</string>
@@ -146,17 +144,15 @@
     <string name="settings_dns_opendns">OpenDNS</string>
     <string name="settings_dns_custom">Свой сервер</string>
     <string name="settings_dns_custom_hint">IP-адреса через запятую, например 1.1.1.1, 8.8.8.8</string>
-    <string name="settings_dns_custom_warning">Убедитесь, что сервер доступен в России и отвечает по UDP:53. Если интернет перестал работать, верните системный DNS.</string>
-    <string name="settings_dns_russia_warning">Этот DNS может быть недоступен в России: запросы будут идти медленнее или не проходить вообще. Если интернет пропал, верните системный DNS.</string>
+    <string name="settings_dns_russia_warning">Этот DNS может быть недоступен в России.</string>
     <string name="settings_dns_encrypt">Шифровать DNS (DoT)</string>
-    <string name="settings_dns_encrypt_hint">DNS over TLS скрывает запросы от провайдера. Если сервер не поддерживает DoT, автоматически используется обычный UDP:53.</string>
-    <string name="settings_dns_private_hint">Если в Android включён «Частный DNS» (Private DNS), часть запросов может идти мимо фильтра. Для полной блокировки выберите там «Авто» или отключите его.</string>
+    <string name="settings_dns_encrypt_hint">DNS over TLS скрывает запросы от провайдера.</string>
+    <string name="settings_dns_private_hint">В режиме «Авто» DoT к DNS-серверам VPN отключается, чтобы фильтр видел запросы. С указанным сервером часть запросов идёт без фильтра.</string>
     <string name="settings_dns_private_enabled_warning">Сейчас включён «Частный DNS» с указанным сервером: такие запросы идут мимо AntiTrack. Отключите его или выберите режим «Авто», чтобы блокировка работала полностью.</string>
     <string name="settings_dns_private_open">Настройки частного DNS</string>
     <string name="settings_section_block_response">Ответ на блокировку</string>
     <string name="settings_block_response_nxdomain">NXDOMAIN — «домена не существует» (рекомендуется)</string>
     <string name="settings_block_response_null">0.0.0.0 / :: — нулевой адрес</string>
-    <string name="settings_block_response_hint">NXDOMAIN сразу завершает запрос. Нулевой адрес помогает приложениям, которые плохо переносят NXDOMAIN, но может вызывать повторные попытки.</string>
     <string name="settings_section_autostart">Автозапуск после перезагрузки</string>
     <string name="settings_autostart_hint">Если защита была включена, AntiTrack поднимается сам после перезагрузки. На Oppo/ColorOS, Xiaomi, Huawei и подобных прошивках для этого нужно разрешить автозапуск приложения.</string>
     <string name="settings_autostart_open">Разрешить автозапуск</string>
@@ -169,14 +165,20 @@
     <string name="settings_autostart_error">ошибка запуска</string>
     <string name="settings_autostart_disabled">защита была выключена</string>
     <string name="settings_section_excluded">Исключения из VPN</string>
-    <string name="settings_excluded_hint">Эти приложения не проходят через VPN и не фильтруются.</string>
-    <string name="settings_excluded_empty">Нет приложений, исключённых из VPN</string>
-    <string name="settings_excluded_restore">Вернуть в VPN</string>
+    <string name="settings_excluded_hint">Эти приложения не проходят через VPN и не фильтруются. Добавить или убрать приложение можно кнопкой ниже или в его статистике.</string>
+    <string name="settings_excluded_add">Добавить исключения</string>
+    <string name="settings_excluded_picker_title">Исключения из VPN</string>
+    <string name="settings_excluded_picker_hint">Отметьте приложения, трафик которых должен идти мимо VPN.</string>
+    <string name="settings_excluded_search">Поиск приложений</string>
+    <string name="settings_excluded_not_found">Ничего не найдено</string>
+    <string name="settings_excluded_done">Готово</string>
+    <string name="settings_excluded_cancel">Отмена</string>
+    <string name="settings_excluded_empty">Пусто</string>
+    <string name="settings_excluded_restore">Вернуть</string>
     <string name="settings_blocklists">Блоклисты</string>
     <string name="settings_open_blocklists">Управление списками</string>
     <string name="settings_update_blocklists_done">Блоклисты обновлены</string>
     <string name="settings_update_blocklists_no_internet">Нет подключения к интернету</string>
-    <string name="settings_update_blocklists_failed">Не удалось обновить блоклисты</string>
     <string name="settings_blocklists_updated">Обновлены: %1$s</string>
     <string name="settings_blocklists_never">Ещё не обновлялись</string>
 
@@ -230,14 +232,15 @@
     <string name="settings_backup_imported">Импортировано: правил — %1$d, приложений — %2$d</string>
     <string name="settings_backup_invalid">Не удалось прочитать файл: это не копия AntiTrack</string>
     <string name="settings_backup_error">Не удалось сохранить или прочитать файл</string>
-    <string name="settings_block_trackers_for_app">Блокировать трекеры для этого приложения</string>
-    <string name="settings_app_excluded_hint">Если выключить, приложение будет полностью исключено из VPN, и его трафик не будет фильтроваться.</string>
+
+    <string name="settings_filter_app">Фильтровать трафик приложения</string>
+    <string name="settings_app_excluded_hint">Если выключить, приложение полностью исключается из VPN: его трафик идёт напрямую и не фильтруется.</string>
     <string name="settings_section_rules">Правила</string>
     <string name="settings_open_rules">Пользовательские правила</string>
     <string name="settings_rules_summary">Заблокировано вручную: %1$d · разрешено: %2$d</string>
     <string name="settings_section_access">Доступ к статистике</string>
     <string name="settings_usage_access_granted">Доступ выдан — статистика по приложениям точная</string>
-    <string name="settings_usage_access_missing">Разрешите доступ, иначе блокировки могут записываться в «Систему»</string>
+    <string name="settings_usage_access_missing">Разрешите доступ, иначе блокировки могут записываться в «Другое»</string>
     <string name="settings_section_about">О приложении</string>
     <string name="settings_version">Версия %1$s</string>
 
@@ -253,4 +256,24 @@
     <string name="rules_empty_blocked">Нет заблокированных хостов</string>
     <string name="rules_empty_allowed">Нет разрешённых хостов</string>
     <string name="rules_remove">Удалить</string>
+
+    <!-- SOCKS5-прокси -->
+    <string name="settings_section_proxy">Прокси</string>
+    <string name="settings_proxy_enable">Использовать SOCKS5-прокси</string>
+    <string name="settings_proxy_tunnel_only">Прокси работает только в полном туннеле.</string>
+    <string name="settings_proxy_host">Хост или IP прокси</string>
+    <string name="settings_proxy_port">Порт</string>
+    <string name="settings_proxy_username">Логин (необязательно)</string>
+    <string name="settings_proxy_password">Пароль (необязательно)</string>
+    <string name="settings_proxy_apply">Применить</string>
+    <string name="settings_proxy_check">Проверить</string>
+    <string name="settings_proxy_checking">Проверяю…</string>
+    <string name="settings_proxy_ok">Прокси отвечает и пропускает соединения</string>
+    <string name="settings_proxy_fail">Не удалось подключиться к прокси. Проверьте адрес, порт и доступность сервера.</string>
+    <string name="settings_proxy_invalid">Укажите хост и порт от 1 до 65535</string>
+    <string name="settings_proxy_invalid_credentials">Логин и пароль должны быть не длиннее 127 байт</string>
+    <string name="settings_proxy_applied">Настройки прокси применены</string>
+    <string name="settings_proxy_note">Через прокси идёт только TCP. UDP (QUIC) и DNS-запросы не проходят через прокси, поэтому часть трафика может идти мимо него.</string>
+    <string name="settings_proxy_block_quic">Блокировать QUIC (UDP 443)</string>
+    <string name="settings_proxy_block_quic_hint">Иначе браузеры и приложения могут обходить прокси по QUIC. Блокировка заставляет их перейти на TCP и пойти через прокси.</string>
 </resources>

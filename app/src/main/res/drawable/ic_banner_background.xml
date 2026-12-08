@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+  <group android:scaleX="0.6666667"
+      android:scaleY="0.6666667"
+      android:translateX="18"
+      android:translateY="18">
+    <group android:scaleX="1.40625"
+        android:scaleY="2.5"
+        android:translateX="-21.9375"
+        android:translateY="-81">
+      <group android:scaleX="0.75"
+          android:scaleY="0.75"
+          android:translateX="13.5"
+          android:translateY="13.5">
+
+          <!-- База: белый квадрат -->
+          <path
+              android:fillColor="#FFFFFF"
+              android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
+
+          <!-- Слой 1: чуть темнее, почти весь квадрат -->
+          <path
+              android:fillColor="#000000"
+              android:fillAlpha="0.04"
+              android:pathData="M2,2 L106,2 L106,106 L2,106 Z" />
+
+          <!-- Слой 2 -->
+          <path
+              android:fillColor="#000000"
+              android:fillAlpha="0.04"
+              android:pathData="M10,10 L98,10 L98,98 L10,98 Z" />
+
+          <!-- Слой 3 -->
+          <path
+              android:fillColor="#000000"
+              android:fillAlpha="0.04"
+              android:pathData="M18,18 L90,18 L90,90 L18,90 Z" />
+
+          <!-- Слой 4 -->
+          <path
+              android:fillColor="#000000"
+              android:fillAlpha="0.04"
+              android:pathData="M26,26 L82,26 L82,82 L26,82 Z" />
+
+          <!-- Слой 5 -->
+          <path
+              android:fillColor="#000000"
+              android:fillAlpha="0.04"
+              android:pathData="M34,34 L74,34 L74,74 L34,74 Z" />
+
+          <!-- Слой 6 -->
+          <path
+              android:fillColor="#000000"
+              android:fillAlpha="0.04"
+              android:pathData="M42,42 L66,42 L66,66 L42,66 Z" />
+
+          <!-- Слой 7: центр (самый светлый, почти белый) -->
+          <path
+              android:fillColor="#FFFFFF"
+              android:fillAlpha="0.0"
+              android:pathData="M50,50 L58,50 L58,58 L50,58 Z" />
+      </group>
+    </group>
+  </group>
+</vector>

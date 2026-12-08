@@ -391,12 +391,19 @@ void check_tcp_socket(const struct arguments *args,
             }
 
             if (s->tcp.socks5 == SOCKS5_HELLO) {
+                // Если логин и пароль не заданы, не предлагаем метод 2:
+                // иначе прокси может выбрать авторизацию с пустыми данными.
                 uint8_t buffer[4] = {5, 2, 0, 2};
-                char *h = hex(buffer, sizeof(buffer));
+                size_t hello_len = sizeof(buffer);
+                if (!*socks5_username && !*socks5_password) {
+                    buffer[1] = 1;
+                    hello_len = 3;
+                }
+                char *h = hex(buffer, hello_len);
                 log_android(ANDROID_LOG_INFO, "%s sending SOCKS5 hello: %s",
                             session, h);
                 ng_free(h, __FILE__, __LINE__);
-                ssize_t sent = send(s->socket, buffer, sizeof(buffer), MSG_NOSIGNAL);
+                ssize_t sent = send(s->socket, buffer, hello_len, MSG_NOSIGNAL);
                 if (sent < 0) {
                     log_android(ANDROID_LOG_ERROR, "%s send SOCKS5 hello error %d: %s",
                                 session, errno, strerror(errno));

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 7.0 не содержит в системном хранилище корень Let's Encrypt
+    ISRG Root X1, поэтому raw.githubusercontent.com не проходит проверку
+    цепочки. Добавляем этот корень только для домена списков; системные
+    якоря остаются включёнными.
+-->
+<network-security-config>
+    <domain-config>
+        <domain includeSubdomains="true">raw.githubusercontent.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/isrg_root_x1" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

@@ -173,4 +173,82 @@ object AppSettings {
     fun setBlockWithNullAddress(enabled: Boolean) {
         prefs?.edit()?.putBoolean(KEY_BLOCK_RESPONSE_NULL, enabled)?.apply()
     }
+
+    // ————————————————————— SOCKS5-прокси —————————————————————
+
+    private const val KEY_PROXY_ENABLED = "proxy_enabled"
+    private const val KEY_PROXY_HOST = "proxy_host"
+    private const val KEY_PROXY_PORT = "proxy_port"
+    private const val KEY_PROXY_USERNAME = "proxy_username"
+    private const val KEY_PROXY_PASSWORD = "proxy_password"
+    private const val KEY_PROXY_BLOCK_QUIC = "proxy_block_quic"
+
+    /**
+     * Прокси работает только в полном туннеле: в DNS-режиме обычный TCP
+     * не попадает в VPN, и перенаправлять его некуда.
+     */
+    fun proxyEnabled(): Boolean = prefs?.getBoolean(KEY_PROXY_ENABLED, false) ?: false
+
+    fun setProxyEnabled(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_PROXY_ENABLED, enabled)?.apply()
+    }
+
+    /** Хост или IP прокси. Домен разрешается в фоне при запуске туннеля. */
+    fun proxyHost(): String = prefs?.getString(KEY_PROXY_HOST, "") ?: ""
+
+    fun setProxyHost(host: String) {
+        prefs?.edit()?.putString(KEY_PROXY_HOST, normalizeProxyHost(host))?.apply()
+    }
+
+    /** Разрешает вставить адрес целиком: socks5://host:port или host/. */
+    fun normalizeProxyHost(host: String): String = host.trim()
+        .removePrefix("socks5://")
+        .removePrefix("socks://")
+        .removeSuffix("/")
+        .removePrefix("[")
+        .removeSuffix("]")
+
+    /** Порт в виде строки, чтобы не терять ввод, пока пользователь печатает. */
+    fun proxyPortRaw(): String = prefs?.getString(KEY_PROXY_PORT, "1080") ?: "1080"
+
+    fun setProxyPortRaw(value: String) {
+        prefs?.edit()?.putString(KEY_PROXY_PORT, value)?.apply()
+    }
+
+    fun proxyPort(): Int = proxyPortRaw().trim().toIntOrNull() ?: 0
+
+    fun proxyUsername(): String = prefs?.getString(KEY_PROXY_USERNAME, "") ?: ""
+
+    fun setProxyUsername(value: String) {
+        prefs?.edit()?.putString(KEY_PROXY_USERNAME, value)?.apply()
+    }
+
+    fun proxyPassword(): String = prefs?.getString(KEY_PROXY_PASSWORD, "") ?: ""
+
+    fun setProxyPassword(value: String) {
+        prefs?.edit()?.putString(KEY_PROXY_PASSWORD, value)?.apply()
+    }
+
+    /**
+     * Блокировать QUIC (UDP 443), чтобы браузеры и приложения откатывались
+     * на TCP и шли через прокси. По умолчанию включено: иначе QUIC обходит
+     * прокси напрямую.
+     */
+    fun proxyBlockQuic(): Boolean = prefs?.getBoolean(KEY_PROXY_BLOCK_QUIC, true) ?: true
+
+    fun setProxyBlockQuic(enabled: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_PROXY_BLOCK_QUIC, enabled)?.apply()
+    }
+
+    /** Подпись текущих настроек прокси — по ней сервис понимает, что нужен перезапуск. */
+    fun proxySignature(): String {
+        if (!proxyEnabled()) return ""
+        return listOf(
+            proxyHost(),
+            proxyPortRaw(),
+            proxyUsername(),
+            proxyPassword().hashCode().toString(),
+            if (proxyBlockQuic()) "quic-block" else "quic-allow"
+        ).joinToString("|")
+    }
 }

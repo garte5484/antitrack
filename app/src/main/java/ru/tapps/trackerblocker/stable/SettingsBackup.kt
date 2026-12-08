@@ -9,8 +9,9 @@ import org.json.JSONObject
  *
  * В файл попадает только то, что пользователь настроил сам: переключатели
  * блокировки, DNS, ответ на блокировку, пользовательские правила, исключённые
- * приложения и настройки автообновления списков. Статистика и состояние
- * защиты (включена/выключена) не переносятся.
+ * приложения и настройки автообновления списков. Пароль SOCKS5-прокси не
+ * экспортируется: его нужно ввести заново после импорта.
+ * Статистика и состояние защиты (включена/выключена) не переносятся.
  */
 object SettingsBackup {
 
@@ -35,6 +36,11 @@ object SettingsBackup {
             .put("customDns", AppSettings.customDnsRaw())
             .put("dnsEncrypt", AppSettings.dnsEncryptionEnabled())
             .put("blockWithNullAddress", AppSettings.blockWithNullAddress())
+            .put("proxyEnabled", AppSettings.proxyEnabled())
+            .put("proxyHost", AppSettings.proxyHost())
+            .put("proxyPort", AppSettings.proxyPortRaw())
+            .put("proxyUsername", AppSettings.proxyUsername())
+            .put("proxyBlockQuic", AppSettings.proxyBlockQuic())
             .put("autoUpdateBlocklists", BlocklistRepository.isAutoUpdateEnabled(context))
             .put(
                 "autoUpdateTrackers",
@@ -57,8 +63,8 @@ object SettingsBackup {
 
         val apps = JSONObject()
             .put(
-                "trackerBlockingDisabled",
-                JSONArray(PerAppSettings.disabledTrackerPackages().sorted())
+                "excludedApps",
+                JSONArray(PerAppSettings.excludedPackages().sorted())
             )
 
         return JSONObject()
@@ -111,6 +117,21 @@ object SettingsBackup {
                     settings.optBoolean("blockWithNullAddress")
                 )
             }
+            if (settings.has("proxyEnabled")) {
+                AppSettings.setProxyEnabled(settings.optBoolean("proxyEnabled"))
+            }
+            if (settings.has("proxyHost")) {
+                AppSettings.setProxyHost(settings.optString("proxyHost", ""))
+            }
+            if (settings.has("proxyPort")) {
+                AppSettings.setProxyPortRaw(settings.optString("proxyPort", "1080"))
+            }
+            if (settings.has("proxyUsername")) {
+                AppSettings.setProxyUsername(settings.optString("proxyUsername", ""))
+            }
+            if (settings.has("proxyBlockQuic")) {
+                AppSettings.setProxyBlockQuic(settings.optBoolean("proxyBlockQuic", true))
+            }
             if (settings.has("autoUpdateBlocklists")) {
                 BlocklistRepository.setAutoUpdateEnabled(
                     context,
@@ -143,9 +164,12 @@ object SettingsBackup {
 
         var apps = 0
         root.optJSONObject("apps")?.let { json ->
-            val disabled = json.optJSONArray("trackerBlockingDisabled").toStringSet()
-            PerAppSettings.replaceDisabledPackages(disabled)
-            apps = disabled.size
+            // trackerBlockingDisabled — ключ из копий предыдущих версий; смысл
+            // тот же: приложения, исключённые из VPN.
+            val excluded = (json.optJSONArray("excludedApps")
+                ?: json.optJSONArray("trackerBlockingDisabled")).toStringSet()
+            PerAppSettings.replaceExcludedPackages(excluded)
+            apps = excluded.size
         }
 
         return ImportResult(true, rules = rules, apps = apps)

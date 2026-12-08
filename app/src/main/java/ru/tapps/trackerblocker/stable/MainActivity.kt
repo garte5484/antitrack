@@ -43,6 +43,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -874,7 +875,7 @@ fun AntiTrackScreen(
                 isLowConfidence(count) &&
                 !AppTrackerMap.isKnownInApp(dialogApp, host)
 
-        var blockTrackersForApp by remember(dialogApp) { mutableStateOf(PerAppSettings.isTrackerBlockingEnabled(dialogApp)) }
+        var filterApp by remember(dialogApp) { mutableStateOf(PerAppSettings.isFiltered(dialogApp)) }
         ModalBottomSheet(
             onDismissRequest = { selectedApp = null },
             sheetState = sheetState
@@ -892,11 +893,11 @@ fun AntiTrackScreen(
                 Spacer(Modifier.height(12.dp))
                 if (dialogApp != BlockStats.SYSTEM && dialogApp != BlockStats.OTHER && !dialogApp.startsWith("uid:")) {
                     SettingsSwitch(
-                        text = stringResource(R.string.settings_block_trackers_for_app),
-                        checked = blockTrackersForApp,
+                        text = stringResource(R.string.settings_filter_app),
+                        checked = filterApp,
                         onCheckedChange = { value ->
-                            blockTrackersForApp = value
-                            PerAppSettings.setTrackerBlockingEnabled(dialogApp, value)
+                            filterApp = value
+                            PerAppSettings.setFiltered(dialogApp, value)
                             applyServiceSettings()
                         }
                     )
@@ -1469,7 +1470,8 @@ private fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
     var lastUpdated by remember { mutableStateOf(BlocklistRepository.lastUpdated(context)) }
-    var excluded by remember { mutableStateOf(PerAppSettings.disabledTrackerPackages()) }
+    var excluded by remember { mutableStateOf(PerAppSettings.excludedPackages()) }
+    var showExclusionsPicker by remember { mutableStateOf(false) }
     var blockMode by remember { mutableStateOf(AppSettings.blockMode()) }
     var tunnelStrictIp by remember { mutableStateOf(AppSettings.tunnelStrictIp()) }
     var dnsProviderId by remember { mutableStateOf(AppSettings.dnsProviderId()) }
@@ -1525,7 +1527,7 @@ private fun SettingsScreen(
                 blockNull = AppSettings.blockWithNullAddress()
                 blockMode = AppSettings.blockMode()
                 tunnelStrictIp = AppSettings.tunnelStrictIp()
-                excluded = PerAppSettings.disabledTrackerPackages()
+                excluded = PerAppSettings.excludedPackages()
                 lastUpdated = BlocklistRepository.lastUpdated(context)
                 onSettingsImported()
                 message = context.getString(
@@ -1600,6 +1602,9 @@ private fun SettingsScreen(
                 if (blockMode != AppSettings.MODE_DNS) {
                     blockMode = AppSettings.MODE_DNS
                     AppSettings.setBlockMode(AppSettings.MODE_DNS)
+                    // Прокси возможен только в полном туннеле — выключаем,
+                    // чтобы не оставлять включённую, но неработающую настройку.
+                    if (AppSettings.proxyEnabled()) AppSettings.setProxyEnabled(false)
                     onBlockModeChange()
                 }
             }
@@ -1660,6 +1665,12 @@ private fun SettingsScreen(
         }
 
         Spacer(Modifier.height(20.dp))
+        ProxySettingsSection(
+            blockMode = blockMode,
+            onChanged = onBlockModeChange
+        )
+
+        Spacer(Modifier.height(20.dp))
         SectionTitle(stringResource(R.string.settings_section_dns))
         Text(
             text = stringResource(R.string.settings_dns_hint),
@@ -1688,11 +1699,6 @@ private fun SettingsScreen(
                 label = { Text(stringResource(R.string.settings_dns_custom_hint)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
-            )
-            Text(
-                text = stringResource(R.string.settings_dns_custom_warning),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
             )
         }
         if (!selectedProvider.worksInRussia) {
@@ -1764,11 +1770,6 @@ private fun SettingsScreen(
                 AppSettings.setBlockWithNullAddress(true)
             }
         )
-        Text(
-            text = stringResource(R.string.settings_block_response_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
 
         Spacer(Modifier.height(20.dp))
         SectionTitle(stringResource(R.string.settings_section_autostart))
@@ -1800,6 +1801,10 @@ private fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(4.dp))
+        OutlinedButton(onClick = { showExclusionsPicker = true }) {
+            Text(stringResource(R.string.settings_excluded_add))
+        }
+        Spacer(Modifier.height(8.dp))
         if (excluded.isEmpty()) {
             Text(
                 text = stringResource(R.string.settings_excluded_empty),
@@ -1831,8 +1836,8 @@ private fun SettingsScreen(
                     }
                     TextButton(
                         onClick = {
-                            PerAppSettings.setTrackerBlockingEnabled(pkg, true)
-                            excluded = PerAppSettings.disabledTrackerPackages()
+                            PerAppSettings.setFiltered(pkg, true)
+                            excluded = PerAppSettings.excludedPackages()
                             onExclusionsChanged()
                         }
                     ) {
@@ -1840,6 +1845,22 @@ private fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        if (showExclusionsPicker) {
+            ExclusionsPickerDialog(
+                initialExcluded = excluded,
+                onDismiss = { showExclusionsPicker = false },
+                onDone = { selected ->
+                    // Меняем только то, что пользователь изменил в списке:
+                    // исключения, которых нет в установленных приложениях,
+                    // должны сохраниться.
+                    (excluded - selected).forEach { PerAppSettings.setFiltered(it, true) }
+                    (selected - excluded).forEach { PerAppSettings.setFiltered(it, false) }
+                    excluded = PerAppSettings.excludedPackages()
+                    onExclusionsChanged()
+                }
+            )
         }
 
         Spacer(Modifier.height(20.dp))
@@ -1948,7 +1969,7 @@ private fun SettingsScreen(
 }
 
 @Composable
-private fun SectionTitle(text: String) {
+internal fun SectionTitle(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleMedium,
@@ -2738,6 +2759,172 @@ private fun AppRow(
     }
 }
 
+/** Одно приложение в списке исключений из VPN. */
+private data class AppPickerEntry(
+    val packageName: String,
+    val label: String,
+    val icon: Bitmap?
+)
+
+/**
+ * Список установленных приложений с поиском и галочками.
+ *
+ * Галочка означает «исключено из VPN». Изменения применяются только по
+ * кнопке «Готово», поэтому случайный выход из диалога ничего не меняет.
+ */
+@Composable
+private fun ExclusionsPickerDialog(
+    initialExcluded: Set<String>,
+    onDismiss: () -> Unit,
+    onDone: (Set<String>) -> Unit
+) {
+    val context = LocalContext.current
+    var apps by remember { mutableStateOf<List<AppPickerEntry>?>(null) }
+    var query by remember { mutableStateOf("") }
+    var checked by remember { mutableStateOf(initialExcluded) }
+
+    LaunchedEffect(Unit) {
+        // Загрузка названий и иконок всех приложений может быть заметной,
+        // поэтому не блокируем главный поток.
+        apps = withContext(Dispatchers.IO) { loadInstalledApps(context) }
+    }
+
+    val needle = query.trim().lowercase(Locale.getDefault())
+    val filtered = remember(apps, needle) {
+        val list = apps ?: emptyList()
+        if (needle.isEmpty()) list
+        else list.filter {
+            it.label.lowercase(Locale.getDefault()).contains(needle) ||
+                it.packageName.lowercase(Locale.getDefault()).contains(needle)
+        }
+    }
+
+    fun toggle(packageName: String) {
+        checked = if (packageName in checked) checked - packageName else checked + packageName
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_excluded_picker_title)) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.settings_excluded_search)) }
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.settings_excluded_picker_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                when {
+                    apps == null -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    filtered.isEmpty() -> Text(
+                        text = stringResource(R.string.settings_excluded_not_found),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                    else -> LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(filtered, key = { it.packageName }) { app ->
+                            val isChecked = app.packageName in checked
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { toggle(app.packageName) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (app.icon != null) {
+                                    Image(
+                                        bitmap = app.icon.asImageBitmap(),
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                    )
+                                } else {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = app.label.take(1),
+                                                style = MaterialTheme.typography.titleSmall
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { toggle(app.packageName) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onDone(checked)
+                    onDismiss()
+                },
+                enabled = apps != null
+            ) {
+                Text(stringResource(R.string.settings_excluded_done))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.settings_excluded_cancel))
+            }
+        }
+    )
+}
+
+@Suppress("DEPRECATION")
+private fun loadInstalledApps(context: Context): List<AppPickerEntry> = runCatching {
+    val pm = context.packageManager
+    val infos = pm.getInstalledApplications(0)
+    infos.asSequence()
+        .filter { it.packageName != context.packageName }
+        .map { info ->
+            val label = runCatching { info.loadLabel(pm).toString() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: info.packageName
+            val icon = runCatching { info.loadIcon(pm).toBitmap(48, 48) }.getOrNull()
+            AppPickerEntry(info.packageName, label, icon)
+        }
+        .sortedBy { it.label.lowercase(Locale.getDefault()) }
+        .toList()
+}.getOrDefault(emptyList())
+
 @Composable
 private fun LabelAvatar(domain: String, size: Dp) {
     val brand = BrandNames.brandOf(domain)
@@ -2769,7 +2956,7 @@ private fun LabelAvatar(domain: String, size: Dp) {
 }
 
 @Composable
-private fun SettingsSwitch(
+internal fun SettingsSwitch(
     text: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
