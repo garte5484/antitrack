@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,6 +53,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -64,6 +67,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,6 +84,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -443,6 +448,10 @@ fun AntiTrackScreen(
     var showResetConfirm by remember { mutableStateOf(false) }
     val periodStats = remember(stats, statsPeriod) { BlockStats.statsFor(statsPeriod) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val configuration = LocalConfiguration.current
+    // Альбомная ориентация: ширина больше высоты. Меню уходит влево,
+    // главный экран раскладывается в две колонки.
+    val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
 
     // Настройки влияют на текст уведомления и состав исключённых из VPN приложений.
     val applyServiceSettings = {
@@ -524,133 +533,94 @@ fun AntiTrackScreen(
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        bottomBar = {
-            if (!showRules && !showBlocklists) {
-                NavigationBar {
-                    AppTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentTab == tab,
-                            onClick = {
-                                currentTab = tab
-                                selectedApp = null
-                                showRules = false
-                                showBlocklists = false
-                            },
-                            icon = {
-                                Icon(
-                                    painter = painterResource(tab.iconRes),
-                                    contentDescription = null
-                                )
-                            },
-                            label = { Text(stringResource(tab.labelRes)) }
-                        )
-                    }
+    // Главная: в портрете одна колонка, в альбомной ориентации — две.
+    // Секции вынесены в лямбды, чтобы не дублировать разметку.
+    val statusSection: @Composable (Modifier) -> Unit = { modifier ->
+        Column(
+            modifier = modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            ShieldIcon(isActive = isRunning)
+
+            Spacer(Modifier.height(24.dp))
+
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.headlineMedium,
+                color = if (isRunning) colorResource(R.color.active_color)
+                else MaterialTheme.colorScheme.onSurface
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = statusDescription,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(24.dp))
+
+            Button(
+                onClick = onToggleVpn,
+                enabled = !cannotStart,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(
+                        if (isRunning) R.string.toggle_stop else R.string.toggle_start
+                    )
+                )
+            }
+
+            TextButton(
+                onClick = { currentTab = AppTab.SETTINGS },
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                Text(stringResource(R.string.settings_button))
+            }
+
+            if (isRunning && paused) {
+                TextButton(onClick = {
+                    context.startService(
+                        Intent(context, BlockVpnService::class.java)
+                            .setAction(BlockVpnService.ACTION_RESUME)
+                    )
+                    paused = false
+                }) {
+                    Text(stringResource(R.string.notification_action_resume))
                 }
             }
-        }
-    ) { innerPadding ->
-        if (showBlocklists) {
-            BlocklistsScreen(
-                modifier = Modifier.padding(innerPadding),
-                onBack = { showBlocklists = false }
-            )
-        } else if (showRules) {
-            RulesScreen(
-                modifier = Modifier.padding(innerPadding),
-                onBack = { showRules = false }
-            )
-        } else when (currentTab) {
-            AppTab.HOME -> Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                ShieldIcon(isActive = isRunning)
 
-                Spacer(Modifier.height(24.dp))
-
+            if (cannotStart) {
                 Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = if (isRunning) colorResource(R.color.active_color)
-                    else MaterialTheme.colorScheme.onSurface
+                    text = stringResource(R.string.start_guard_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 )
+            }
 
-                Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
 
+            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = statusDescription,
+                    text = statsSummary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
                 )
-
-                Spacer(Modifier.height(24.dp))
-
-                Button(
-                    onClick = onToggleVpn,
-                    enabled = !cannotStart,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = stringResource(
-                            if (isRunning) R.string.toggle_stop else R.string.toggle_start
-                        )
-                    )
-                }
-
-                TextButton(
-                    onClick = { currentTab = AppTab.SETTINGS },
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
-                    Text(stringResource(R.string.settings_button))
-                }
-
-                if (isRunning && paused) {
-                    TextButton(onClick = {
-                        context.startService(
-                            Intent(context, BlockVpnService::class.java)
-                                .setAction(BlockVpnService.ACTION_RESUME)
-                        )
-                        paused = false
-                    }) {
-                        Text(stringResource(R.string.notification_action_resume))
-                    }
-                }
-
-                if (cannotStart) {
-                    Text(
-                        text = stringResource(R.string.start_guard_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 8.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = statsSummary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                    )
-                }
             }
+        }
+    }
 
+    val statsSection: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier = modifier) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -740,32 +710,135 @@ fun AntiTrackScreen(
                 }
             }
         }
-            AppTab.LOGS -> LogsScreen(Modifier.padding(innerPadding))
-            AppTab.SETTINGS -> SettingsScreen(
-                modifier = Modifier.padding(innerPadding),
-                blockTrackers = blockTrackers,
-                blockAds = blockAds,
-                usageAccess = usageAccess,
-                onBlockTrackersChange = {
-                    blockTrackers = it
-                    AppSettings.setBlockTrackers(it)
-                    applyServiceSettings()
-                },
-                onBlockAdsChange = {
-                    blockAds = it
-                    AppSettings.setBlockAds(it)
-                    applyServiceSettings()
-                },
-                onBlockModeChange = applyServiceSettings,
-                onExclusionsChanged = applyServiceSettings,
-                onOpenRules = { showRules = true },
-                onOpenBlocklists = { showBlocklists = true },
-                onSettingsImported = {
-                    blockTrackers = AppSettings.blockTrackers()
-                    blockAds = AppSettings.blockAds()
-                    applyServiceSettings()
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = {
+            if (!isLandscape && !showRules && !showBlocklists) {
+                NavigationBar {
+                    AppTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentTab == tab,
+                            onClick = {
+                                currentTab = tab
+                                selectedApp = null
+                                showRules = false
+                                showBlocklists = false
+                            },
+                            icon = {
+                                Icon(
+                                    painter = painterResource(tab.iconRes),
+                                    contentDescription = null
+                                )
+                            },
+                            label = { Text(stringResource(tab.labelRes)) }
+                        )
+                    }
                 }
-            )
+            }
+        }
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (isLandscape && !showRules && !showBlocklists) {
+                NavigationRail {
+                    AppTab.entries.forEach { tab ->
+                        NavigationRailItem(
+                            selected = currentTab == tab,
+                            onClick = {
+                                currentTab = tab
+                                selectedApp = null
+                                showRules = false
+                                showBlocklists = false
+                            },
+                            icon = {
+                                Icon(
+                                    painter = painterResource(tab.iconRes),
+                                    contentDescription = null
+                                )
+                            },
+                            label = { Text(stringResource(tab.labelRes)) }
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                if (showBlocklists) {
+                    BlocklistsScreen(
+                        modifier = Modifier,
+                        onBack = { showBlocklists = false }
+                    )
+                } else if (showRules) {
+                    RulesScreen(
+                        modifier = Modifier,
+                        onBack = { showRules = false }
+                    )
+                } else when (currentTab) {
+                    AppTab.HOME -> if (isLandscape) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(0.42f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                statusSection(Modifier.fillMaxWidth())
+                            }
+
+                            VerticalDivider()
+
+                            statsSection(
+                                Modifier
+                                    .weight(0.58f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            statusSection(Modifier.fillMaxWidth())
+                            statsSection(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            )
+                        }
+                    }
+                    AppTab.LOGS -> LogsScreen(Modifier)
+                    AppTab.SETTINGS -> SettingsScreen(
+                        modifier = Modifier,
+                        blockTrackers = blockTrackers,
+                        blockAds = blockAds,
+                        usageAccess = usageAccess,
+                        onBlockTrackersChange = {
+                            blockTrackers = it
+                            AppSettings.setBlockTrackers(it)
+                            applyServiceSettings()
+                        },
+                        onBlockAdsChange = {
+                            blockAds = it
+                            AppSettings.setBlockAds(it)
+                            applyServiceSettings()
+                        },
+                        onBlockModeChange = applyServiceSettings,
+                        onExclusionsChanged = applyServiceSettings,
+                        onOpenRules = { showRules = true },
+                        onOpenBlocklists = { showBlocklists = true },
+                        onSettingsImported = {
+                            blockTrackers = AppSettings.blockTrackers()
+                            blockAds = AppSettings.blockAds()
+                            applyServiceSettings()
+                        }
+                    )
+                }
+            }
         }
     }
 
