@@ -524,6 +524,7 @@ class BlockVpnService : VpnService() {
         PerAppSettings.init(this)
         RequestLog.init(this)
         HostRules.init(this)
+        CompanyRules.init(this)
         AppTrackerMap.init(this)
     }
 
@@ -1111,8 +1112,13 @@ class BlockVpnService : VpnService() {
         // Приложение, исключённое из VPN, сюда уже не попадает: проверка выше.
         // Отдельного «только трекеры» режима нет — приложение либо фильтруется
         // целиком, либо идёт напрямую.
-        val tracker = if (AppSettings.blockTrackers()) TrackerBlocklist.findMatch(host) else null
-        val ads = if (AppSettings.blockAds()) AdBlocklist.findMatch(host) else null
+        // Исключённая компания не блокируется списками, но ручное правило
+        // конкретного хоста остаётся сильнее.
+        val companyAllowed = CompanyRules.isAllowed(host)
+        val tracker =
+            if (!companyAllowed && AppSettings.blockTrackers()) TrackerBlocklist.findMatch(host) else null
+        val ads =
+            if (!companyAllowed && AppSettings.blockAds()) AdBlocklist.findMatch(host) else null
         if (!custom && tracker == null && ads == null) return false
 
         val owner = app ?: BlockStats.OTHER
@@ -1238,6 +1244,9 @@ class BlockVpnService : VpnService() {
                 if (trackerHit == null) trackerHit = host
                 continue
             }
+            // Компания исключена пользователем: её домены пропускаем, даже
+            // если они есть в списках.
+            if (CompanyRules.isAllowed(host)) continue
             // Рекламу проверяем раньше трекеров: домен, попавший в оба
             // списка, считается рекламой.
             if (blockAds && AdBlocklist.findMatch(host) != null) {
@@ -2080,8 +2089,14 @@ class BlockVpnService : VpnService() {
             return
         }
 
-        val trackerMatch = if (AppSettings.blockTrackers()) TrackerBlocklist.findMatch(qname) else null
-        val adsMatch = if (AppSettings.blockAds()) AdBlocklist.findMatch(qname) else null
+        // Компания, исключённая пользователем, пропускается целиком: списки
+        // для её доменов не применяются, даже если запись в них есть.
+        // Ручная блокировка конкретного хоста сильнее и проверена выше.
+        val companyAllowed = CompanyRules.isAllowed(qname)
+        val trackerMatch =
+            if (!companyAllowed && AppSettings.blockTrackers()) TrackerBlocklist.findMatch(qname) else null
+        val adsMatch =
+            if (!companyAllowed && AppSettings.blockAds()) AdBlocklist.findMatch(qname) else null
         val hostAllowedByUser = HostRules.isAllowed(qname)
 
         // Автор запроса нужен для лога, исключений и трекер-троттлинга.
@@ -2874,6 +2889,7 @@ class BlockVpnService : VpnService() {
             for (target in info.cnames) {
                 val host = target.lowercase().trimEnd('.')
                 if (host.isEmpty()) continue
+                if (CompanyRules.isAllowed(host)) continue
                 AdBlocklist.findMatch(host)?.let { return target to BlockStats.Kind.ADS }
             }
         }
@@ -2881,6 +2897,7 @@ class BlockVpnService : VpnService() {
             for (target in info.cnames) {
                 val host = target.lowercase().trimEnd('.')
                 if (host.isEmpty()) continue
+                if (CompanyRules.isAllowed(host)) continue
                 TrackerBlocklist.findMatch(host)?.let { return target to BlockStats.Kind.TRACKER }
             }
         }

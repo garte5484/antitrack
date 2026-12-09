@@ -67,12 +67,18 @@ object SettingsBackup {
                 JSONArray(PerAppSettings.excludedPackages().sorted())
             )
 
+        // Исключённые из блокировки компании. Пустой список — обычное
+        // поведение: домены компании фильтруются по спискам.
+        val companies = JSONObject()
+            .put("allowed", JSONArray(CompanyRules.allowedCompanies().sorted()))
+
         return JSONObject()
             .put("format", FORMAT)
             .put("version", FORMAT_VERSION)
             .put("exportedAt", System.currentTimeMillis())
             .put("settings", settings)
             .put("rules", rules)
+            .put("companies", companies)
             .put("apps", apps)
             .toString(2)
     }
@@ -170,6 +176,10 @@ object SettingsBackup {
                 ?: json.optJSONArray("trackerBlockingDisabled")).toStringSet()
             PerAppSettings.replaceExcludedPackages(excluded)
             apps = excluded.size
+        }
+
+        root.optJSONObject("companies")?.let { json ->
+            CompanyRules.replaceAllowed(json.optJSONArray("allowed").toStringSet())
         }
 
         return ImportResult(true, rules = rules, apps = apps)

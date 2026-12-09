@@ -127,6 +127,29 @@ private data class CompanyStatRow(
     val inexact: Long
 )
 
+/** Компания в списке статистики: суммарные счётчики по всем приложениям. */
+private data class CompanySummary(
+    val name: String,
+    /** Домен-представитель: по нему берётся иконка бренда. */
+    val host: String,
+    val trackers: Long,
+    val ads: Long
+) {
+    val total: Long get() = trackers + ads
+}
+
+/** Приложение в карточке компании. */
+private data class CompanyAppStat(
+    val packageName: String,
+    val trackers: Long,
+    val ads: Long
+) {
+    val total: Long get() = trackers + ads
+}
+
+/** Что показывает список статистики: приложения или компании. */
+private enum class StatsView { APPS, COMPANIES }
+
 /** Фильтр логов по результату DNS-запроса. */
 private enum class LogFilter { ALL, BLOCKED, ALLOWED }
 
@@ -173,6 +196,7 @@ class MainActivity : ComponentActivity() {
         PerAppSettings.init(this)
         RequestLog.init(this)
         HostRules.init(this)
+        CompanyRules.init(this)
         AppTrackerMap.init(this)
         requestNotificationPermissionIfNeeded()
         lifecycleScope.launch {
@@ -445,7 +469,9 @@ fun AntiTrackScreen(
     var usageAccess by remember { mutableStateOf(hasUsageAccess(context)) }
     val stats by BlockStats.state
     var statsPeriod by rememberSaveable { mutableStateOf(BlockStats.Period.ALL) }
+    var statsView by rememberSaveable { mutableStateOf(StatsView.APPS) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var selectedCompany by remember { mutableStateOf<CompanySummary?>(null) }
     val periodStats = remember(stats, statsPeriod) { BlockStats.statsFor(statsPeriod) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val configuration = LocalConfiguration.current
@@ -661,6 +687,26 @@ fun AntiTrackScreen(
                 )
             }
 
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = statsView == StatsView.APPS,
+                    onClick = { statsView = StatsView.APPS },
+                    label = { Text(stringResource(R.string.stats_view_apps)) }
+                )
+                FilterChip(
+                    selected = statsView == StatsView.COMPANIES,
+                    onClick = { statsView = StatsView.COMPANIES },
+                    label = { Text(stringResource(R.string.stats_view_companies)) }
+                )
+            }
+
             if (!usageAccess) {
                 Surface(
                     onClick = {
@@ -694,8 +740,22 @@ fun AntiTrackScreen(
                         .padding(24.dp),
                     textAlign = TextAlign.Center
                 )
+            } else if (statsView == StatsView.COMPANIES) {
+                val companies = remember(periodStats) { companySummaries(periodStats) }
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(companies, key = { it.name }) { company ->
+                        CompanyRow(
+                            company = company,
+                            onClick = { selectedCompany = company }
+                        )
+                    }
+                }
             } else {
-                val rows = periodStats.entries.sortedByDescending { entry -> entry.value.values.sumOf { it.total } }
+                val rows = remember(periodStats) {
+                    periodStats.entries.sortedByDescending { entry ->
+                        entry.value.values.sumOf { it.total }
+                    }
+                }
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(rows, key = { it.key }) { (pkg, labels) ->
                         AppRow(
@@ -1082,6 +1142,111 @@ fun AntiTrackScreen(
 
                 Button(
                     onClick = { selectedApp = null },
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text(stringResource(R.string.dialog_close))
+                }
+            }
+        }
+    }
+
+    val selectedCompanyInfo = selectedCompany
+    if (selectedCompanyInfo != null) {
+        var companyBlocked by remember(selectedCompanyInfo.name) {
+            mutableStateOf(!CompanyRules.isCompanyAllowed(selectedCompanyInfo.name))
+        }
+        val apps = remember(periodStats, selectedCompanyInfo.name) {
+            companyApps(periodStats, selectedCompanyInfo.name)
+        }
+        val trackerTotal = apps.sumOf { it.trackers }
+        val adsTotal = apps.sumOf { it.ads }
+        val tabs = buildList {
+            if (blockTrackers && trackerTotal > 0) add(CompanyTab.TRACKERS)
+            if (blockAds && adsTotal > 0) add(CompanyTab.ADS)
+        }
+        var tabIndex by remember(selectedCompanyInfo.name) { mutableStateOf(0) }
+        val currentTab = if (tabIndex in tabs.indices) tabs[tabIndex] else CompanyTab.TRACKERS
+        val rows = when (currentTab) {
+            CompanyTab.TRACKERS -> apps.filter { it.trackers > 0 }
+            CompanyTab.ADS -> apps.filter { it.ads > 0 }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { selectedCompany = null },
+            sheetState = sheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp)
+            ) {
+                Text(
+                    text = selectedCompanyInfo.name,
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = blockedSummaryText(selectedCompanyInfo.trackers, selectedCompanyInfo.ads),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+                // Включено по умолчанию: домены компании блокируются списками.
+                // Выключение пропускает её домены, даже если они есть в списках.
+                SettingsSwitch(
+                    text = stringResource(R.string.stats_company_block),
+                    checked = companyBlocked,
+                    onCheckedChange = { value ->
+                        companyBlocked = value
+                        CompanyRules.setCompanyAllowed(selectedCompanyInfo.name, !value)
+                    }
+                )
+                if (tabs.size > 1) {
+                    TabRow(selectedTabIndex = tabs.indexOf(currentTab).coerceAtLeast(0)) {
+                        tabs.forEachIndexed { index, tab ->
+                            Tab(
+                                selected = tab == currentTab,
+                                onClick = { tabIndex = index },
+                                text = {
+                                    Text(
+                                        text = stringResource(
+                                            if (tab == CompanyTab.TRACKERS) R.string.tabs_trackers
+                                            else R.string.tabs_ads
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+                if (rows.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.stats_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                    ) {
+                        items(rows, key = { it.packageName }) { app ->
+                            CompanyAppRow(
+                                context = context,
+                                packageName = app.packageName,
+                                count = if (currentTab == CompanyTab.TRACKERS) app.trackers else app.ads
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = { selectedCompany = null },
                     modifier = Modifier.align(Alignment.End)
                 ) {
                     Text(stringResource(R.string.dialog_close))
@@ -2828,6 +2993,178 @@ private fun AppRow(
         Text(
             text = labels.values.sumOf { it.total }.toString(),
             style = MaterialTheme.typography.titleMedium
+        )
+    }
+}
+
+/** Подпись «Заблокировано N трекеров и M рекламы» для компании. */
+private fun blockedSummaryText(trackers: Long, ads: Long): String {
+    val parts = mutableListOf<String>()
+    if (trackers > 0) {
+        parts += "${trackers.toInt()} " +
+            russianPlural(trackers.toInt(), "трекер", "трекера", "трекеров")
+    }
+    if (ads > 0) {
+        parts += "${ads.toInt()} " +
+            russianPlural(ads.toInt(), "реклама", "рекламы", "реклам")
+    }
+    if (parts.isEmpty()) return ""
+    val verb = if (trackers > 0) {
+        russianPlural(trackers.toInt(), "Заблокирован", "Заблокировано", "Заблокировано")
+    } else {
+        russianPlural(ads.toInt(), "Заблокирована", "Заблокировано", "Заблокировано")
+    }
+    return "$verb ${parts.joinToString(" и ")}"
+}
+
+/** Суммарная статистика по компаниям: бренд → счётчики и домен-представитель. */
+private fun companySummaries(
+    stats: Map<String, Map<String, BlockStats.HostCounts>>
+): List<CompanySummary> {
+    val hostTotals = HashMap<String, Long>()
+    for (hosts in stats.values) {
+        for ((host, counts) in hosts) {
+            hostTotals[host] = (hostTotals[host] ?: 0L) + counts.total
+        }
+    }
+
+    // Домен-представитель — самый «частый» хост компании: по нему берётся
+    // иконка бренда, как и в карточке приложения.
+    val representative = HashMap<String, Pair<String, Long>>()
+    for ((host, total) in hostTotals) {
+        val name = BrandNames.displayName(host)
+        val current = representative[name]
+        if (current == null || total > current.second) representative[name] = host to total
+    }
+
+    val trackers = HashMap<String, Long>()
+    val ads = HashMap<String, Long>()
+    for (appHosts in stats.values) {
+        for ((host, counts) in appHosts) {
+            val name = BrandNames.displayName(host)
+            trackers[name] = (trackers[name] ?: 0L) + counts.trackers
+            ads[name] = (ads[name] ?: 0L) + counts.ads
+        }
+    }
+
+    return representative.map { (name, hostAndTotal) ->
+        CompanySummary(
+            name = name,
+            host = hostAndTotal.first,
+            trackers = trackers[name] ?: 0L,
+            ads = ads[name] ?: 0L
+        )
+    }
+        .filter { it.total > 0 }
+        .sortedByDescending { it.total }
+}
+
+/** Приложения, у которых есть блокировки компании [companyName]. */
+private fun companyApps(
+    stats: Map<String, Map<String, BlockStats.HostCounts>>,
+    companyName: String
+): List<CompanyAppStat> =
+    stats.mapNotNull { (pkg, hosts) ->
+        var trackers = 0L
+        var ads = 0L
+        hosts.forEach { (host, counts) ->
+            if (BrandNames.displayName(host) == companyName) {
+                trackers += counts.trackers
+                ads += counts.ads
+            }
+        }
+        if (trackers + ads == 0L) null else CompanyAppStat(pkg, trackers, ads)
+    }.sortedByDescending { it.total }
+
+/** Компания в списке статистики: аватар, название и суммарный счётчик. */
+@Composable
+private fun CompanyRow(
+    company: CompanySummary,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LabelAvatar(domain = company.host, size = 40.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = company.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = blockedSummaryText(company.trackers, company.ads),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = company.total.toString(),
+            style = MaterialTheme.typography.titleMedium
+        )
+    }
+}
+
+/** Приложение в карточке компании: иконка, название и счётчик выбранной вкладки. */
+@Composable
+private fun CompanyAppRow(
+    context: Context,
+    packageName: String,
+    count: Long
+) {
+    val appName = remember(packageName) { BlockStats.displayName(context, packageName) }
+    val icon: Bitmap? = remember(packageName) {
+        runCatching { context.packageManager.getApplicationIcon(packageName) }
+            .getOrNull()
+            ?.toBitmap(48, 48)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            Image(
+                bitmap = icon.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+            )
+        } else {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(appName.take(1), style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = appName,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.bodyMedium
         )
     }
 }

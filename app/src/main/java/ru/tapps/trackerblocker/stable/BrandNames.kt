@@ -103,11 +103,17 @@ internal object BrandNames {
         brands.find { it.matches(domain.lowercase()) }
 
     /**
+     * Имя компании для статистики и правил: название бренда, а для
+     * неизвестных доменов — корневой лейбл.
+     */
+    fun companyName(domain: String): String =
+        brandOf(domain)?.displayName ?: DomainLabeler.rootLabel(domain)
+
+    /**
      * Имя для строки статистики: название бренда, а для неизвестных доменов —
      * корневой лейбл, чтобы в списке не было длинных хостов.
      */
-    fun displayName(domain: String): String =
-        brandOf(domain)?.displayName ?: DomainLabeler.rootLabel(domain)
+    fun displayName(domain: String): String = companyName(domain)
 
     private val avatarPalette = listOf(
         Color(0xFFE57373),

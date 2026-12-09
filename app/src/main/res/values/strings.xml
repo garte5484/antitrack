@@ -44,7 +44,7 @@
     <string name="settings_list_size">Списки: трекеров — %1$d, рекламных — %2$d</string>
     <string name="start_guard_hint">Включите блокировку трекеров или рекламы в настройках</string>
 
-    <string name="stats_title">Блокировки по приложениям</string>
+    <string name="stats_title">Блокировки</string>
     <string name="tabs_trackers">Трекеры</string>
     <string name="tabs_ads">Реклама</string>
     <string name="stats_empty">Пока ничего не заблокировано</string>
@@ -52,10 +52,13 @@
     <string name="stats_period_today">Сегодня</string>
     <string name="stats_period_week">7 дней</string>
     <string name="stats_period_all">Всё время</string>
+    <string name="stats_view_apps">По приложениям</string>
+    <string name="stats_view_companies">По компаниям</string>
     <string name="stats_summary_today">Сегодня заблокировано</string>
     <string name="stats_summary_week">За 7 дней заблокировано</string>
     <string name="stats_summary_all">Всего заблокировано</string>
     <string name="stats_reset">Сбросить</string>
+    <string name="stats_company_block">Блокировать трекеры и рекламу этой компании</string>
     <string name="stats_reset_confirm_title">Сбросить статистику?</string>
     <string name="stats_reset_confirm_message">Будут удалены данные за выбранный период (%1$s). Отменить это действие нельзя.</string>
     <string name="stats_usage_access_hint">Для точной статистики разрешите «Доступ к использованию приложений», иначе блокировки будут писаться в «Систему»</string>
